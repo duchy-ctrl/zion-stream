@@ -93,6 +93,8 @@ Programul și playlisturile se pot schimba din `zion-config.json` (`schedule` ș
 
 Aplicația se actualizează singură: verifică GitHub la pornire și la fiecare 6 ore, iar dacă există versiune nouă se descarcă și repornește singură. Pentru dezvoltator, publicarea unei versiuni = commit + push + tag nou `v*` (build-ul și release-ul se fac automat).
 
+yt-dlp (componenta care descarcă de pe YouTube) se **auto-actualizează zilnic** (self-update), ca aplicația să reziste când YouTube schimbă regulile — fără intervenție.
+
 Un **paznic** (`zion-watchdog.bat`, pornit automat cu Windows) ține aplicația mereu în funcțiune: dacă se închide — din update sau dintr-o eroare — o repornește în ~4 secunde, iar muzica revine automat (Auto-DJ e salvat). Deci un update = o pauză de câteva secunde, nu o oprire până la restart manual.
 
 În interfață, sus, ai butonul **⟳ Verifică update**: arată versiunea curentă și, dacă există una nouă, o descarcă, o aplică și repornește singur — pagina se reîncarcă automat pe versiunea nouă. Fără reinstalări sau restart manual.

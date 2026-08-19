@@ -8,6 +8,7 @@ zion-log.txt*
 zion-state.json
 zion-update.bat
 ZionStream-new.exe*
+yt-dlp.exe
 
 # artefacte de build
 build/

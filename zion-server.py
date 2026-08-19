@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.9.0'
+VERSION = '1.10.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -131,9 +131,10 @@ def ffmpeg_path():
 
 
 def ytdlp_cmd():
-    # yt-dlp.exe bundluit (in exe) sau din PATH; in sursa, modulul Python
+    # Preferam copia PERSISTENTA din DIR (care se auto-actualizeaza),
+    # apoi cea bundluita in exe, apoi PATH, apoi modulul Python (sursa).
     exe = 'yt-dlp.exe' if os.name == 'nt' else 'yt-dlp'
-    for c in (os.path.join(ASSET_DIR, exe), os.path.join(DIR, exe)):
+    for c in (os.path.join(DIR, exe), os.path.join(ASSET_DIR, exe)):
         if os.path.exists(c):
             return [c]
     w = shutil.which('yt-dlp')
@@ -300,15 +301,37 @@ def logs_loop():
             logger.warning(f'Upload loguri esuat: {ex}')
 
 
-def _self_update_ytdlp():
+def _ytdlp_update_once():
+    # Tine yt-dlp mereu la zi (YouTube schimba des regulile).
     if FROZEN:
-        return  # in exe, yt-dlp e impachetat; se actualizeaza cu release-ul
-    try:
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet',
-                        '--upgrade', 'yt-dlp', 'requests'], timeout=300,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
-        pass
+        # copie PERSISTENTA in DIR (scriibil), care se poate auto-actualiza
+        exe = 'yt-dlp.exe' if os.name == 'nt' else 'yt-dlp'
+        persistent = os.path.join(DIR, exe)
+        bundled = os.path.join(ASSET_DIR, exe)
+        try:
+            if not os.path.exists(persistent) and os.path.exists(bundled):
+                shutil.copy2(bundled, persistent)
+            if os.path.exists(persistent):
+                # yt-dlp se actualizeaza singur la ultima versiune stabila
+                subprocess.run([persistent, '-U'], timeout=300,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=NOWIN)
+                logger.info('yt-dlp verificat/actualizat (self-update).')
+        except Exception as ex:
+            logger.warning(f'Auto-update yt-dlp esuat: {ex}')
+    else:
+        try:
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet',
+                            '--upgrade', 'yt-dlp', 'requests'], timeout=300,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+
+def ytdlp_update_loop():
+    while True:
+        _ytdlp_update_once()
+        time.sleep(24 * 3600)  # verifica zilnic
 
 
 def audio_url(vid):
@@ -834,7 +857,7 @@ if __name__ == '__main__':
     LAN_URL = f'http://{lan_ip()}:8321'
     load_state()
     logger.info(f'Zion Stream v{VERSION} pornit ({"exe" if FROZEN else "python"}) - {LAN_URL}')
-    threading.Thread(target=_self_update_ytdlp, daemon=True).start()
+    threading.Thread(target=ytdlp_update_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
     threading.Thread(target=logs_loop, daemon=True).start()
     threading.Thread(target=autodj_loop, daemon=True).start()
