@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.13.0'
+VERSION = '1.14.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -49,8 +49,60 @@ PRESETS = {
              'query': 'deep house sunset pool party mix 2025', 'mix': True},
     'chill': {'name': '🌅 Dolce Far Niente',
               'query': 'bossa nova jazz lounge chillout dinner mix', 'mix': True},
-    'stauc': {'name': '👑 Stauc – Prințul cel Frumos',
-              'query': 'Stauc', 'mix': False},  # artist: piese, nu mixuri
+    # Lista fixa, luata din playlistul "March-May Recap '26" (Radu Stauceanu).
+    # Serverul cauta fiecare piesa pe YouTube o singura data si tine minte rezultatul.
+    'stauc': {'name': '👑 Stauc – Prințul cel Frumos', 'mix': False, 'tracks': [
+        'Jonas Blue Malive Edge of Desire',
+        'DJ Goja Lemon Tears It\'s Love',
+        'Katy Perry Harleys In Hawaii',
+        'Dj Dark Mose N Unbreak My Heart',
+        'Bonnie Tyler Total Eclipse of the Heart',
+        'CID Taylr Renee Fancy extended mix',
+        'Delerium Sarah McLachlan Silence Dimension Remix',
+        'DJ Project Ioana Ignat Supranatural',
+        'Imazee You Didn\'t Stay',
+        'Asadov Flying',
+        'Niccko Lead The Way',
+        'VAELORA We Are Moving as One',
+        'Phil Collins Another Day In Paradise',
+        'Calvin Harris Blessings Clementine Douglas',
+        'Robert Georgescu White Watching Every Motion',
+        'Mark Knopfler Boom Like That',
+        'Topic HUGEL Arash I Adore You Daecolm',
+        'oskar med k Make Me Feel',
+        'Bernard Vereecke Born Again',
+        'Snap Rhythm Is A Dancer',
+        'SIDEPIECE Cry For You 2025',
+        'Costa Mee Feel Your Lovin Paul Lock Remix',
+        'Max Oazo Somebody Special',
+        'Dirty Nano The Motans Inainte Sa Ne Fi Nascut remix',
+        'Imanbek Summertime Sadness remix',
+        'Tiga MEDUZA You Gonna Want Me I Know',
+        'Layton Giordani Hold It Down DARE',
+        'Zmeex Shadow',
+        'Sofi Tukker Gorgon City House Arrest',
+        'Marc Philippe So Alive',
+        'Pascal Junior Wishes',
+        'Tinlicker Helsloot Because You Move Me',
+        'Dj Dark MD Dj Isla Bonita',
+        'AYYBO Rizz Millero Remix',
+        'HilalDeep Funked Me',
+        'Sorcha Richardson Last Train Lexer Remix',
+        'Shouse Into It',
+        'Marten Lou Shouse Fight for You Devotion',
+        'Paul Lock Stay Another Day',
+        'Nando Fortunato Dark Space',
+        'ASLN KOSTA OR1A Candela',
+        'Nando Fortunato Baby Come to Me',
+        'Max Oazo I Promise You',
+        'Dirty Nano Catalin Crisan Daca pleci remix',
+        'HUGEL Topic Arash I Adore You ARTBAT Remix',
+        'RUFUS DU SOL On My Knees',
+        'Max Oazo Camishe Set Me Free Starlike Remix',
+        'NICCKO Better Now',
+        'Sofi Tukker Nono Pick Up The Phone',
+        'Duke Dumont Ocean Drive',
+    ]},
 }
 # activ = ultima intrare a carei ora a trecut (ordine crescatoare)
 SCHEDULE = [
@@ -58,6 +110,23 @@ SCHEDULE = [
     {'from': '19:30', 'preset': 'chill'},
 ]
 AUTODJ = {'enabled': False, 'ip': '', 'override_until': 0}
+
+# ---------- memorie pentru piesele gasite pe YouTube (nume -> id video) ----------
+TRACKS_PATH = os.path.join(DIR, 'zion-tracks.json')
+_TRACK_IDS = {}
+try:
+    with open(TRACKS_PATH, encoding='utf-8') as _f:
+        _TRACK_IDS = json.load(_f)
+except Exception:
+    pass
+
+
+def _save_track_ids():
+    try:
+        with open(TRACKS_PATH, 'w', encoding='utf-8') as f:
+            json.dump(_TRACK_IDS, f, ensure_ascii=False)
+    except Exception:
+        pass
 
 
 def load_state():
@@ -638,6 +707,43 @@ def active_preset():
 _PRESET_CACHE = {}  # key -> (expira_la, [ids])
 
 
+def resolve_track_name(name):
+    # caut piesa pe YouTube o singura data; apoi o tin minte (zion-tracks.json)
+    vid = _TRACK_IDS.get(name)
+    if vid:
+        return vid
+    try:
+        with yt_dlp.YoutubeDL({**BASE, 'extract_flat': True}) as ydl:
+            info = ydl.extract_info(f'ytsearch1:{name}', download=False)
+        for e in (info or {}).get('entries') or []:
+            if e and e.get('id') and len(e['id']) == 11:
+                _TRACK_IDS[name] = e['id']
+                _save_track_ids()
+                return e['id']
+    except Exception as ex:
+        logger.warning(f'Nu am gasit "{name}": {ex}')
+    return ''
+
+
+def _prefetch_tracks(names):
+    # completeaza in fundal piesele inca negasite, ca lista sa fie intreaga
+    missing = [n for n in names if not _TRACK_IDS.get(n)]
+    if not missing:
+        return
+    logger.info(f'Caut in fundal {len(missing)} piese pe YouTube...')
+    for n in missing:
+        resolve_track_name(n)
+        time.sleep(0.2)
+    logger.info('Gata: lista de piese e completa.')
+
+
+def prefetch_all_presets():
+    time.sleep(25)  # lasam serverul sa porneasca liniștit
+    for p in PRESETS.values():
+        if p.get('tracks'):
+            _prefetch_tracks(p['tracks'])
+
+
 def _ids_from_url(url, limit=40):
     # extrage ID-uri de piese dintr-un playlist / canal / piesa YouTube(-Music)
     try:
@@ -679,6 +785,24 @@ def preset_track_ids(key):
         return hit[1]
     p = PRESETS.get(key, {})
     ids = []
+    # lista fixa de piese: le caut pe YouTube (o data) si le tin minte
+    if p.get('tracks'):
+        names = p['tracks']
+        deadline = now + 25          # nu blocam butonul mai mult de ~25s
+        for n in names:
+            vid = _TRACK_IDS.get(n)
+            if not vid and time.time() < deadline:
+                vid = resolve_track_name(n)
+            if vid:
+                ids.append(vid)
+        if len(ids) < len(names):
+            # completam restul in fundal si reincercam repede lista intreaga
+            threading.Thread(target=_prefetch_tracks, args=(names,), daemon=True).start()
+            _PRESET_CACHE[key] = (now + 90, ids)
+        else:
+            _PRESET_CACHE[key] = (now + 12 * 3600, ids)
+        logger.info(f'Preset {key}: {len(ids)}/{len(names)} piese gasite')
+        return ids
     try:
         if p.get('sources'):
             # buton pe baza de playlist/canal/piesa concreta
@@ -906,6 +1030,7 @@ if __name__ == '__main__':
     threading.Thread(target=update_loop, daemon=True).start()
     threading.Thread(target=logs_loop, daemon=True).start()
     threading.Thread(target=autodj_loop, daemon=True).start()
+    threading.Thread(target=prefetch_all_presets, daemon=True).start()
     print('=' * 50)
     print(f'  Zion Stream v{VERSION} pornit!')
     print('  Deschide in browser (PC sau telefon, acelasi net):')
