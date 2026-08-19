@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.5.0'
+VERSION = '1.6.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -544,11 +544,12 @@ def live_stream():
         return jsonify(error='ffmpeg lipseste'), 500
 
     def gen():
+        fails = 0
         while True:
             preset = active_preset()
             ids = preset_track_ids(preset)
             if not ids:
-                time.sleep(2)
+                time.sleep(3)
                 continue
             for vid in ids:
                 if active_preset() != preset:
@@ -557,8 +558,11 @@ def live_stream():
                     url, _ = audio_url(vid)
                 except Exception as ex:
                     logger.warning(f'Radio: resolve esuat {vid}: {ex}')
+                    fails += 1
+                    time.sleep(min(2 * fails, 20))  # GARDA: nu intra in bucla nebuna
+                    if fails > 6:
+                        time.sleep(30)
                     continue
-                # parametri constanti => segmentele MP3 se leaga curat
                 args = [ff, '-hide_banner', '-loglevel', 'error',
                         '-reconnect', '1', '-reconnect_streamed', '1',
                         '-i', url, '-vn', '-ar', '44100', '-ac', '2',
@@ -567,6 +571,7 @@ def live_stream():
                                         stderr=subprocess.DEVNULL,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 logger.info(f'Radio [{preset}]: {vid}')
+                sent = 0
                 try:
                     while True:
                         chunk = proc.stdout.read(16384)
@@ -574,12 +579,22 @@ def live_stream():
                             break
                         if active_preset() != preset:
                             break
+                        sent += len(chunk)
                         yield chunk
                 finally:
                     try:
                         proc.kill()
                     except Exception:
                         pass
+                # GARDA: daca piesa n-a produs audio, nu ne repezim la urmatoarea
+                if sent < 32000:
+                    fails += 1
+                    logger.warning(f'Radio: {vid} fara audio (fails={fails})')
+                    time.sleep(min(2 * fails, 20))
+                    if fails > 6:
+                        time.sleep(30)
+                else:
+                    fails = 0
 
     return app.response_class(gen(), mimetype='audio/mpeg')
 
@@ -592,36 +607,67 @@ def streamer_status(ip):
         return ''
 
 
-def autodj_start(ip):
+def autodj_play_track(vid, ip):
+    # O piesa pe rand, prin releul MP3 (un singur ffmpeg) - usor pe CPU, dovedit.
+    try:
+        _, dur = audio_url(vid)
+    except Exception as ex:
+        logger.warning(f'Auto-DJ: resolve esuat {vid}: {ex}')
+        return 0
     from urllib.parse import quote
-    url = f'{LAN_URL}/api/stream/live.mp3'
+    url = f'{LAN_URL}/api/audio/{vid}.mp3'
     try:
         requests.get(f'http://{ip}/httpapi.asp?command=setPlayerCmd:play:{quote(url, safe="")}',
                      timeout=6)
-        logger.info(f'Auto-DJ: pornesc radio continuu pe {ip}')
-        return True
+        logger.info(f'Auto-DJ: redau {vid} ({dur}s)')
+        return dur
     except Exception as ex:
-        logger.warning(f'Auto-DJ: nu pot porni radio: {ex}')
-        return False
+        logger.warning(f'Auto-DJ: comanda play esuata: {ex}')
+        return 0
 
 
 def autodj_loop():
     time.sleep(8)
+    cur_key, tracks, idx, track_end, fails = None, [], 0, 0, 0
     while True:
         try:
-            if AUTODJ['enabled'] and time.time() >= AUTODJ['override_until']:
-                ip = find_streamer_ip()
-                if not ip:
-                    logger.warning('Auto-DJ: niciun streamer gasit, reincerc.')
+            if not AUTODJ['enabled'] or time.time() < AUTODJ['override_until']:
+                cur_key = None
+                time.sleep(5)
+                continue
+            ip = find_streamer_ip()
+            if not ip:
+                logger.warning('Auto-DJ: niciun streamer gasit, reincerc.')
+                time.sleep(30)
+                continue
+            want = active_preset()
+            now = time.time()
+            if want != cur_key or not tracks:
+                t = preset_track_ids(want)
+                if not t:
                     time.sleep(30)
                     continue
-                # daca streamerul nu canta (oprit/pauza/eroare), (re)pornim radioul
-                st = streamer_status(ip)
-                if st not in ('play', 'load'):
-                    autodj_start(ip)
+                cur_key, tracks, idx = want, t, 0
+                dur = autodj_play_track(tracks[idx], ip)
+                track_end = now + (dur if dur > 0 else 300)
+                fails = 0 if dur > 0 else fails + 1
+            elif now >= track_end - 1:
+                # trecem la urmatoarea piesa (tranzitie scurta, doar la schimbare)
+                idx += 1
+                if idx >= len(tracks):
+                    tracks = preset_track_ids(want) or tracks
+                    idx = 0
+                dur = autodj_play_track(tracks[idx], ip)
+                track_end = now + (dur if dur > 0 else 300)
+                fails = 0 if dur > 0 else fails + 1
+            # GARDA anti-bucla: daca esueaza in lant, incetinim
+            if fails > 3:
+                logger.warning('Auto-DJ: esecuri repetate, astept 30s.')
+                time.sleep(30)
+                fails = 0
         except Exception:
             logger.exception('Auto-DJ: eroare in bucla')
-        time.sleep(20)
+        time.sleep(3)
 
 
 @app.get('/api/presets')
@@ -667,10 +713,7 @@ def autodj_set():
         AUTODJ['override_until'] = 0
     save_state()
     logger.info(f'Auto-DJ set: enabled={AUTODJ["enabled"]} ip={AUTODJ["ip"]}')
-    if AUTODJ['enabled']:
-        ip = AUTODJ['ip'] or find_streamer_ip()
-        if ip:
-            threading.Thread(target=autodj_start, args=(ip,), daemon=True).start()
+    # bucla autodj_loop preia in ~3s si porneste redarea pe rand
     return jsonify(ok=True, enabled=AUTODJ['enabled'], ip=AUTODJ['ip'])
 
 

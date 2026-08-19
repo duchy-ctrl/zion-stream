@@ -71,7 +71,7 @@ Serverul poate ține muzica pornită toată ziua fără să atingă nimeni nimic
 - **09:00 → 🏊 Deep House Piscină**
 - **19:30 → 🌅 Dolce Far Niente** (peste noapte)
 
-Muzica curge **neîntrerupt, ca un radio**: serverul emite un singur flux MP3 continuu (`/api/stream/live.mp3`) pe care streamerul îl deschide o singură dată și cântă la infinit — fără pauze între piese. Comutarea programată (ex. 19:30) se face în interiorul aceluiași flux, tot fără întrerupere.
+Auto-DJ redă **o piesă pe rând** (câte un singur `ffmpeg` la fiecare schimbare de piesă — ușor pe procesor, dovedit stabil). Mixurile fiind lungi (20–120 min), tranziția scurtă apare rar. Serverul are gărzi anti-buclă: dacă o piesă nu produce sunet, încetinește și trece mai departe, în loc să spawneze procese la nesfârșit.
 
 Playlisturile predefinite sunt **căutări**, nu linkuri fixe — serverul ia mereu mixurile actuale de pe YouTube, deci nu „mor" niciodată. Totul se face pe server, deci merge chiar dacă nicio filă de browser nu e deschisă.
 
