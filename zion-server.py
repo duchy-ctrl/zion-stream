@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.8.0'
+VERSION = '1.9.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -97,7 +97,10 @@ logger.addHandler(_sh)
 logging.getLogger('werkzeug').addHandler(_fh)
 
 app = Flask(__name__)
-BASE = {'quiet': True, 'no_warnings': True, 'skip_download': True, 'socket_timeout': 15}
+# clientii YouTube care ocolesc blocajul 403 / PO token (web-ul standard e blocat)
+YT_CLIENTS = 'android,ios,tv,web_safari'
+BASE = {'quiet': True, 'no_warnings': True, 'skip_download': True, 'socket_timeout': 15,
+        'extractor_args': {'youtube': {'player_client': YT_CLIENTS.split(',')}}}
 VID_RE = re.compile(r'^[A-Za-z0-9_-]{11}$')
 PID_RE = re.compile(r'^[A-Za-z0-9_-]{10,50}$')
 IP_RE = re.compile(r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$')
@@ -149,6 +152,7 @@ def stream_mp3(vid, log_tag='audio'):
     ff = ffmpeg_path()
     yurl = f'https://www.youtube.com/watch?v={vid}'
     p1 = subprocess.Popen(yt + ['-q', '--no-warnings', '--no-part',
+                                 '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
                                  '-f', 'bestaudio/best', '-o', '-', yurl],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
     p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
@@ -450,7 +454,9 @@ def diag(vid):
     out.append(f'ffmpeg: {ff}')
     yurl = f'https://www.youtube.com/watch?v={vid}'
     try:
-        p1 = subprocess.Popen(yt + ['-q', '--no-warnings', '-f', 'bestaudio/best', '-o', '-', yurl],
+        p1 = subprocess.Popen(yt + ['-q', '--no-warnings',
+                                    '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
+                                    '-f', 'bestaudio/best', '-o', '-', yurl],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
         p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
                                '-vn', '-f', 'mp3', '-ab', '192k', '-'],
