@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.6.0'
+VERSION = '1.7.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -236,16 +236,31 @@ def _self_update_ytdlp():
 
 
 def audio_url(vid):
+    # intoarce (url, durata, headere). Headerele (User-Agent etc.) sunt OBLIGATORII:
+    # googlevideo da 403 daca ffmpeg nu le trimite -> altfel iese sunet gol.
     now = time.time()
     hit = AUDIO_CACHE.get(vid)
     if hit and hit[1] > now:
-        return hit[0], hit[2]
+        return hit[0], hit[2], hit[3]
     with yt_dlp.YoutubeDL({**BASE, 'format': 'bestaudio[ext=m4a]/bestaudio/best'}) as ydl:
         info = ydl.extract_info(f'https://www.youtube.com/watch?v={vid}', download=False)
     url = info['url']
     dur = info.get('duration') or 0
-    AUDIO_CACHE[vid] = (url, now + 3 * 3600, dur)  # linkurile googlevideo tin ~6h
-    return url, dur
+    hdrs = info.get('http_headers') or {}
+    AUDIO_CACHE[vid] = (url, now + 3 * 3600, dur, hdrs)  # linkurile googlevideo tin ~6h
+    return url, dur, hdrs
+
+
+def ff_header_args(hdrs):
+    # transforma headerele in argumente ffmpeg (-user_agent + -headers)
+    args = []
+    ua = hdrs.get('User-Agent')
+    if ua:
+        args += ['-user_agent', ua]
+    rest = ''.join(f'{k}: {v}\r\n' for k, v in hdrs.items() if k != 'User-Agent')
+    if rest:
+        args += ['-headers', rest]
+    return args
 
 
 @app.after_request
@@ -317,7 +332,7 @@ def resolve(vid):
     if not VID_RE.match(vid):
         return jsonify(error='id invalid'), 400
     try:
-        url, dur = audio_url(vid)
+        url, dur, _ = audio_url(vid)
         return jsonify(url=url, duration=dur)
     except Exception as ex:
         logger.warning(f'Resolve esuat {vid}: {ex}')
@@ -335,12 +350,12 @@ def audio_mp3(vid):
         logger.warning('ffmpeg lipseste - trec pe audio brut')
         return audio(vid)
     try:
-        url, _ = audio_url(vid)
+        url, _, hdrs = audio_url(vid)
     except Exception as ex:
         logger.warning(f'Audio(mp3) esuat {vid}: {ex}')
         return jsonify(error=str(ex)), 500
     args = [ff, '-hide_banner', '-loglevel', 'error', '-reconnect', '1',
-            '-reconnect_streamed', '1', '-i', url,
+            '-reconnect_streamed', '1'] + ff_header_args(hdrs) + ['-i', url,
             '-vn', '-f', 'mp3', '-ab', '192k', '-']
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -368,11 +383,11 @@ def audio(vid):
     if not VID_RE.match(vid):
         return jsonify(error='id invalid'), 400
     try:
-        url, _ = audio_url(vid)
+        url, _, hdrs = audio_url(vid)
     except Exception as ex:
         logger.warning(f'Audio esuat {vid}: {ex}')
         return jsonify(error=str(ex)), 500
-    up_headers = {}
+    up_headers = dict(hdrs)  # headerele yt-dlp, ca googlevideo sa nu dea 403
     rng = request.headers.get('Range')
     if rng:
         up_headers['Range'] = rng
@@ -555,7 +570,7 @@ def live_stream():
                 if active_preset() != preset:
                     break  # a trecut ora programata -> schimbam preset-ul
                 try:
-                    url, _ = audio_url(vid)
+                    url, _, hdrs = audio_url(vid)
                 except Exception as ex:
                     logger.warning(f'Radio: resolve esuat {vid}: {ex}')
                     fails += 1
@@ -564,9 +579,10 @@ def live_stream():
                         time.sleep(30)
                     continue
                 args = [ff, '-hide_banner', '-loglevel', 'error',
-                        '-reconnect', '1', '-reconnect_streamed', '1',
-                        '-i', url, '-vn', '-ar', '44100', '-ac', '2',
-                        '-b:a', '192k', '-f', 'mp3', '-']
+                        '-reconnect', '1', '-reconnect_streamed', '1'] + \
+                    ff_header_args(hdrs) + \
+                    ['-i', url, '-vn', '-ar', '44100', '-ac', '2',
+                     '-b:a', '192k', '-f', 'mp3', '-']
                 proc = subprocess.Popen(args, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -610,7 +626,7 @@ def streamer_status(ip):
 def autodj_play_track(vid, ip):
     # O piesa pe rand, prin releul MP3 (un singur ffmpeg) - usor pe CPU, dovedit.
     try:
-        _, dur = audio_url(vid)
+        _, dur, _ = audio_url(vid)
     except Exception as ex:
         logger.warning(f'Auto-DJ: resolve esuat {vid}: {ex}')
         return 0
@@ -688,7 +704,7 @@ def preset_tracks(key):
     out = []
     for vid in ids:
         try:
-            _, dur = audio_url(vid)
+            _, dur, _ = audio_url(vid)
         except Exception:
             dur = 0
         out.append({'id': vid, 'title': PRESETS[key]['name'], 'artist': '', 'duration': dur, 'thumb': ''})
