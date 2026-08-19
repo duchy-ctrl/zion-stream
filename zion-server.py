@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.10.0'
+VERSION = '1.11.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -49,6 +49,12 @@ PRESETS = {
              'query': 'deep house sunset pool party mix 2025'},
     'chill': {'name': '🌅 Dolce Far Niente',
               'query': 'bossa nova jazz lounge chillout dinner mix'},
+    'stauc': {'name': '👑 Stauc – Prințul cel Frumos',
+              'sources': [
+                  'https://music.youtube.com/playlist?list=LRSRcRoG663XmTUV3wYhtdV7DVngTwDGfY11A',
+                  'https://music.youtube.com/channel/UCzncUeLJPwcb_BYO8CQbCgA',
+                  'https://music.youtube.com/watch?v=91ArCmT8cF0',
+              ]},
 }
 # activ = ultima intrare a carei ora a trecut (ordine crescatoare)
 SCHEDULE = [
@@ -636,32 +642,74 @@ def active_preset():
 _PRESET_CACHE = {}  # key -> (expira_la, [ids])
 
 
+def _ids_from_url(url, limit=40):
+    # extrage ID-uri de piese dintr-un playlist / canal / piesa YouTube(-Music)
+    try:
+        with yt_dlp.YoutubeDL({**BASE, 'extract_flat': True}) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as ex:
+        logger.warning(f'Preset: nu pot citi {url}: {ex}')
+        return []
+    out = []
+
+    def add(vid):
+        if vid and len(vid) == 11 and vid not in out:
+            out.append(vid)
+
+    def walk(node, depth=0):
+        if not node or depth > 3:
+            return
+        ents = node.get('entries')
+        if ents:
+            for e in ents:
+                if not e:
+                    continue
+                if e.get('entries'):
+                    walk(e, depth + 1)
+                elif e.get('id') and len(e['id']) == 11:
+                    add(e['id'])
+                elif e.get('url', '') and 'v=' in e['url']:
+                    add(e['url'].split('v=')[1][:11])
+        elif node.get('id') and len(node['id']) == 11:
+            add(node['id'])
+    walk(info)
+    return out[:limit]
+
+
 def preset_track_ids(key):
     now = time.time()
     hit = _PRESET_CACHE.get(key)
     if hit and hit[0] > now:
         return hit[1]
-    q = PRESETS.get(key, {}).get('query', '')
-    if not q:
-        return []
+    p = PRESETS.get(key, {})
+    ids = []
     try:
-        with yt_dlp.YoutubeDL({**BASE, 'extract_flat': True}) as ydl:
-            info = ydl.extract_info(f'ytsearch15:{q}', download=False)
-        ids = []
-        for e in (info or {}).get('entries') or []:
-            if not e or not e.get('id'):
-                continue
-            d = e.get('duration') or 0
-            if d and d < 180:   # sarim clipurile scurte, vrem mixuri lungi
-                continue
-            ids.append(e['id'])
-        ids = ids[:10]
-        if ids:
-            _PRESET_CACHE[key] = (now + 30 * 60, ids)
-        return ids
+        if p.get('sources'):
+            # buton pe baza de playlist/canal/piesa concreta
+            for url in p['sources']:
+                ids += _ids_from_url(url, limit=40)
+                if len(ids) >= 40:
+                    break
+            # dedupe pastrand ordinea
+            seen = set()
+            ids = [i for i in ids if not (i in seen or seen.add(i))][:40]
+        elif p.get('query'):
+            with yt_dlp.YoutubeDL({**BASE, 'extract_flat': True}) as ydl:
+                info = ydl.extract_info(f'ytsearch15:{p["query"]}', download=False)
+            for e in (info or {}).get('entries') or []:
+                if not e or not e.get('id'):
+                    continue
+                d = e.get('duration') or 0
+                if d and d < 180:   # la mixuri sarim clipurile scurte
+                    continue
+                ids.append(e['id'])
+            ids = ids[:10]
     except Exception as ex:
-        logger.warning(f'Auto-DJ: cautare preset esuata {key}: {ex}')
+        logger.warning(f'Auto-DJ: preset {key} esuat: {ex}')
         return []
+    if ids:
+        _PRESET_CACHE[key] = (now + 30 * 60, ids)
+    return ids
 
 
 def find_streamer_ip():
