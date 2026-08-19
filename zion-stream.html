@@ -444,7 +444,7 @@ async function toggleAutoDj(){
 async function playPreset(key, name){
   setStatus('Pregătesc „'+name+'"...');
   try{
-    const j = await fetch(localSrv()+'/api/preset/'+key, {signal:TO(20000)}).then(r=>r.json());
+    const j = await fetch(localSrv()+'/api/preset/'+key, {signal:TO(60000)}).then(r=>r.json());
     if(!j.tracks || !j.tracks.length){ setStatus('Nu am găsit piese pentru „'+name+'" acum.', false); return; }
     queue = j.tracks.slice(); cur=-1; played.clear(); persist(); renderQueue();
     playIndex(0);

@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.12.0'
+VERSION = '1.13.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -857,14 +857,13 @@ def preset_tracks(key):
         return jsonify(error='preset necunoscut'), 404
     ids = preset_track_ids(key)
     if not ids:
+        logger.warning(f'Preset {key}: 0 piese gasite')
         return jsonify(error='nu am gasit piese acum'), 502
-    out = []
-    for vid in ids:
-        try:
-            _, dur, _ = audio_url(vid)
-        except Exception:
-            dur = 0
-        out.append({'id': vid, 'title': PRESETS[key]['name'], 'artist': '', 'duration': dur, 'thumb': ''})
+    # NU cerem durata aici (ar dura zeci de secunde si expira in browser).
+    # Durata se afla oricum la pornirea fiecarei piese.
+    out = [{'id': vid, 'title': PRESETS[key]['name'], 'artist': '',
+            'duration': 0, 'thumb': ''} for vid in ids]
+    logger.info(f'Preset {key}: trimit {len(out)} piese catre aplicatie')
     return jsonify(name=PRESETS[key]['name'], tracks=out)
 
 
