@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.7.0'
+VERSION = '1.8.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -127,6 +127,67 @@ def ffmpeg_path():
     return shutil.which('ffmpeg') or ''
 
 
+def ytdlp_cmd():
+    # yt-dlp.exe bundluit (in exe) sau din PATH; in sursa, modulul Python
+    exe = 'yt-dlp.exe' if os.name == 'nt' else 'yt-dlp'
+    for c in (os.path.join(ASSET_DIR, exe), os.path.join(DIR, exe)):
+        if os.path.exists(c):
+            return [c]
+    w = shutil.which('yt-dlp')
+    if w:
+        return [w]
+    return [sys.executable, '-m', 'yt_dlp']
+
+
+NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+
+def stream_mp3(vid, log_tag='audio'):
+    # yt-dlp DESCARCA sunetul (el trece de YouTube) -> ffmpeg il face MP3.
+    # Intoarce un generator de bytes MP3. Erorile reale ajung in log.
+    yt = ytdlp_cmd()
+    ff = ffmpeg_path()
+    yurl = f'https://www.youtube.com/watch?v={vid}'
+    p1 = subprocess.Popen(yt + ['-q', '--no-warnings', '--no-part',
+                                 '-f', 'bestaudio/best', '-o', '-', yurl],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
+    p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
+                           '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', '-'],
+                          stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=NOWIN)
+    p1.stdout.close()  # ca p1 sa primeasca SIGPIPE cand p2 se opreste
+    logger.info(f'{log_tag}: yt-dlp|ffmpeg pornit pentru {vid}')
+
+    def gen():
+        sent = 0
+        try:
+            while True:
+                chunk = p2.stdout.read(16384)
+                if not chunk:
+                    break
+                sent += len(chunk)
+                yield chunk
+        finally:
+            for p in (p2, p1):
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+            if sent < 16000:
+                e1 = b''
+                e2 = b''
+                try:
+                    e1 = p1.stderr.read()[-400:]
+                except Exception:
+                    pass
+                try:
+                    e2 = p2.stderr.read()[-400:]
+                except Exception:
+                    pass
+                logger.warning(f'{log_tag}: {vid} audio gol. yt-dlp: {e1.decode(errors="replace")} | ffmpeg: {e2.decode(errors="replace")}')
+    return gen()
+
+
 # ---------- auto-update din GitHub ----------
 def _restart():
     # La exe: iesim, iar "paznicul" (zion-watchdog.bat) porneste noua versiune
@@ -135,6 +196,17 @@ def _restart():
     if FROZEN:
         os._exit(0)
     os.execv(sys.executable, [sys.executable, os.path.join(DIR, 'zion-server.py')])
+
+
+def latest_version():
+    # ultima versiune publicata (fara sa aplice nimic)
+    try:
+        if FROZEN:
+            j = requests.get(f'https://api.github.com/repos/{REPO}/releases/latest', timeout=10).json()
+            return (j.get('tag_name') or '').lstrip('v')
+        return requests.get(RAW + '/version.txt', timeout=10).text.strip()
+    except Exception:
+        return ''
 
 
 def _update_from_source():
@@ -291,6 +363,26 @@ def ping():
     return jsonify(ok=True, server='zion-stream', lan=LAN_URL, ver=VERSION)
 
 
+@app.get('/api/update/check')
+def update_check():
+    latest = latest_version()
+    return jsonify(current=VERSION, latest=latest,
+                   update=bool(latest and latest != VERSION))
+
+
+@app.get('/api/update/now')
+def update_now():
+    # descarca + aplica + repornire (paznicul pornește noua versiune)
+    def go():
+        try:
+            _update_frozen() if FROZEN else _update_from_source()
+        except Exception as ex:
+            logger.warning(f'Update manual esuat: {ex}')
+    threading.Thread(target=go, daemon=True).start()
+    logger.info('Update pornit din buton.')
+    return jsonify(ok=True)
+
+
 @app.get('/api/logs')
 def logs_view():
     try:
@@ -341,40 +433,58 @@ def resolve(vid):
 
 @app.get('/api/audio/<vid>.mp3')
 def audio_mp3(vid):
-    # Releu + conversie in MP3: streamerele Linkplay/Arylic redau sigur MP3 pe HTTP,
-    # dar nu si containerul m4a/webm venit de la YouTube. Convertim din mers cu ffmpeg.
+    # yt-dlp descarca sunetul (trece de YouTube), ffmpeg il face MP3 pentru Arylic.
     if not VID_RE.match(vid):
         return jsonify(error='id invalid'), 400
-    ff = ffmpeg_path()
-    if not ff:
-        logger.warning('ffmpeg lipseste - trec pe audio brut')
-        return audio(vid)
-    try:
-        url, _, hdrs = audio_url(vid)
-    except Exception as ex:
-        logger.warning(f'Audio(mp3) esuat {vid}: {ex}')
-        return jsonify(error=str(ex)), 500
-    args = [ff, '-hide_banner', '-loglevel', 'error', '-reconnect', '1',
-            '-reconnect_streamed', '1'] + ff_header_args(hdrs) + ['-i', url,
-            '-vn', '-f', 'mp3', '-ab', '192k', '-']
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return app.response_class(stream_mp3(vid, 'audio'), mimetype='audio/mpeg')
 
-    def gen():
-        try:
-            while True:
-                chunk = proc.stdout.read(65536)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
+
+@app.get('/api/diag/<vid>')
+def diag(vid):
+    # Diagnostic: incearca lantul yt-dlp -> ffmpeg ~10s si raporteaza octeti + erori reale.
+    if not VID_RE.match(vid):
+        return app.response_class('id invalid', mimetype='text/plain'), 400
+    out = []
+    yt = ytdlp_cmd(); ff = ffmpeg_path()
+    out.append(f'yt-dlp cmd: {yt}')
+    out.append(f'ffmpeg: {ff}')
+    yurl = f'https://www.youtube.com/watch?v={vid}'
+    try:
+        p1 = subprocess.Popen(yt + ['-q', '--no-warnings', '-f', 'bestaudio/best', '-o', '-', yurl],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
+        p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
+                               '-vn', '-f', 'mp3', '-ab', '192k', '-'],
+                              stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
+        p1.stdout.close()
+        import time as _t
+        start = _t.time(); total = 0
+        while _t.time() - start < 10:
+            ch = p2.stdout.read(16384)
+            if not ch:
+                break
+            total += len(ch)
+            if total > 300000:
+                break
+        for p in (p2, p1):
             try:
-                proc.kill()
+                p.kill()
             except Exception:
                 pass
-
-    logger.info(f'Redau (mp3 via ffmpeg) {vid}')
-    return app.response_class(gen(), mimetype='audio/mpeg')
+        e1 = b''; e2 = b''
+        try:
+            e1 = p1.stderr.read()[-600:]
+        except Exception:
+            pass
+        try:
+            e2 = p2.stderr.read()[-600:]
+        except Exception:
+            pass
+        out.append(f'MP3 octeti produsi in 10s: {total}  ({"OK, are sunet" if total > 16000 else "GOL - nu merge"})')
+        out.append(f'--- yt-dlp erori ---\n{e1.decode(errors="replace")}')
+        out.append(f'--- ffmpeg erori ---\n{e2.decode(errors="replace")}')
+    except Exception as ex:
+        out.append('EXCEPTIE: ' + repr(ex))
+    return app.response_class('\n'.join(out), mimetype='text/plain')
 
 
 @app.get('/api/audio/<vid>')
@@ -569,43 +679,15 @@ def live_stream():
             for vid in ids:
                 if active_preset() != preset:
                     break  # a trecut ora programata -> schimbam preset-ul
-                try:
-                    url, _, hdrs = audio_url(vid)
-                except Exception as ex:
-                    logger.warning(f'Radio: resolve esuat {vid}: {ex}')
-                    fails += 1
-                    time.sleep(min(2 * fails, 20))  # GARDA: nu intra in bucla nebuna
-                    if fails > 6:
-                        time.sleep(30)
-                    continue
-                args = [ff, '-hide_banner', '-loglevel', 'error',
-                        '-reconnect', '1', '-reconnect_streamed', '1'] + \
-                    ff_header_args(hdrs) + \
-                    ['-i', url, '-vn', '-ar', '44100', '-ac', '2',
-                     '-b:a', '192k', '-f', 'mp3', '-']
-                proc = subprocess.Popen(args, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL,
-                                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                logger.info(f'Radio [{preset}]: {vid}')
                 sent = 0
-                try:
-                    while True:
-                        chunk = proc.stdout.read(16384)
-                        if not chunk:
-                            break
-                        if active_preset() != preset:
-                            break
-                        sent += len(chunk)
-                        yield chunk
-                finally:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+                for chunk in stream_mp3(vid, f'Radio[{preset}]'):
+                    if active_preset() != preset:
+                        break
+                    sent += len(chunk)
+                    yield chunk
                 # GARDA: daca piesa n-a produs audio, nu ne repezim la urmatoarea
                 if sent < 32000:
                     fails += 1
-                    logger.warning(f'Radio: {vid} fara audio (fails={fails})')
                     time.sleep(min(2 * fails, 20))
                     if fails > 6:
                         time.sleep(30)

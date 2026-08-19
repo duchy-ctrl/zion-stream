@@ -27,8 +27,12 @@ jobs:
           Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg_tmp -Force
           Copy-Item (Get-ChildItem -Recurse -Filter ffmpeg.exe ffmpeg_tmp | Select-Object -First 1).FullName -Destination ffmpeg.exe
 
-      - name: Build exe (PyInstaller, un singur fisier, cu ffmpeg inclus)
-        run: pyinstaller --onefile --name ZionStream --add-data "zion-stream.html;." --add-binary "ffmpeg.exe;." zion-server.py
+      - name: Descarca yt-dlp.exe (descarca sunetul de la YouTube)
+        shell: pwsh
+        run: curl -L -o yt-dlp.exe https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe
+
+      - name: Build exe (PyInstaller, un singur fisier, cu ffmpeg + yt-dlp incluse)
+        run: pyinstaller --onefile --name ZionStream --add-data "zion-stream.html;." --add-binary "ffmpeg.exe;." --add-binary "yt-dlp.exe;." zion-server.py
 
       - name: Publica release cu exe-ul
         uses: softprops/action-gh-release@v2

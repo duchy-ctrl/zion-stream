@@ -48,6 +48,10 @@
 <h1><span class="dot" id="connDot"></span>Zion Stream <small style="color:var(--mut);font-size:13px;font-weight:400">YouTube → Bose/Arylic</small></h1>
 
 <div class="card" id="setup">
+  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+    <span id="verLabel" style="font-size:12px;color:var(--mut);flex:1">Zion Stream</span>
+    <button class="small" id="updBtn" onclick="doUpdate()">⟳ Verifică update</button>
+  </div>
   <label>IP-ul streamerului Arylic (4Stream → setările dispozitivului → Speaker Info, sau în router)</label>
   <input type="text" id="ip" placeholder="ex: 192.168.1.50" inputmode="decimal">
   <div class="row">
@@ -164,6 +168,7 @@ if(!localStorage.getItem('localSrv') && location.protocol.indexOf('http')===0){
 }
 renderQueue(); renderPlaylists(); syncToggles(); renderPipedSel();
 setTimeout(refreshAutoDj, 800); setInterval(refreshAutoDj, 60000);
+setTimeout(showVersion, 600);
 
 function persist(){
   localStorage.setItem('queue', JSON.stringify(queue));
@@ -355,6 +360,45 @@ async function cmdRead(c){
     const r = await fetch('http://' + ip + '/httpapi.asp?command=' + c, {signal: TO(5000)});
     return await r.text();
   }catch(e){ return null; }
+}
+
+// ---- Update din aplicație ----
+async function showVersion(){
+  if(!localSrv()) return;
+  try{
+    const p = await fetch(localSrv()+'/api/ping',{signal:TO(5000)}).then(r=>r.json());
+    document.getElementById('verLabel').textContent = 'Zion Stream v' + (p.ver||'?');
+  }catch(e){}
+}
+async function doUpdate(){
+  const s = localSrv();
+  if(!s){ setStatus('Update-ul are nevoie de serverul local.', false); return; }
+  const btn = document.getElementById('updBtn');
+  btn.disabled = true; btn.textContent = 'Verific...';
+  try{
+    const c = await fetch(s+'/api/update/check',{signal:TO(12000)}).then(r=>r.json());
+    if(!c.update){
+      btn.disabled=false; btn.textContent='⟳ Verifică update';
+      setStatus('Ești deja pe ultima versiune (v'+c.current+').', true);
+      return;
+    }
+    if(!confirm('Versiune nouă: v'+c.latest+' (acum ai v'+c.current+').\nActualizez acum? Muzica se oprește ~15 secunde.')){
+      btn.disabled=false; btn.textContent='⟳ Verifică update'; return;
+    }
+    setStatus('Actualizez la v'+c.latest+'... revin singur în ~20 secunde.', true);
+    btn.textContent = 'Se actualizează...';
+    fetch(s+'/api/update/now',{signal:TO(8000)}).catch(()=>{});
+    // asteptam sa revina cu versiunea noua, apoi reincarcam
+    let tries = 0;
+    const iv = setInterval(async ()=>{
+      tries++;
+      try{
+        const p = await fetch(s+'/api/ping',{signal:TO(4000)}).then(r=>r.json());
+        if(p.ver === c.latest){ clearInterval(iv); setStatus('Gata! Acum ești pe v'+p.ver+'.', true); setTimeout(()=>location.reload(), 1500); }
+      }catch(e){}
+      if(tries > 40){ clearInterval(iv); btn.disabled=false; btn.textContent='⟳ Verifică update'; setStatus('Update-ul durează mai mult; reîncarcă pagina în curând.', false); }
+    }, 3000);
+  }catch(e){ btn.disabled=false; btn.textContent='⟳ Verifică update'; setStatus('Nu am putut verifica update-ul.', false); }
 }
 
 // ---- Auto-DJ ----

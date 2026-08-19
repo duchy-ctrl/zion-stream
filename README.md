@@ -95,6 +95,8 @@ Aplicația se actualizează singură: verifică GitHub la pornire și la fiecare
 
 Un **paznic** (`zion-watchdog.bat`, pornit automat cu Windows) ține aplicația mereu în funcțiune: dacă se închide — din update sau dintr-o eroare — o repornește în ~4 secunde, iar muzica revine automat (Auto-DJ e salvat). Deci un update = o pauză de câteva secunde, nu o oprire până la restart manual.
 
+În interfață, sus, ai butonul **⟳ Verifică update**: arată versiunea curentă și, dacă există una nouă, o descarcă, o aplică și repornește singur — pagina se reîncarcă automat pe versiunea nouă. Fără reinstalări sau restart manual.
+
 Logurile sunt în `zion-log.txt` lângă aplicație și în browser la `http://IP-PC:8321/api/logs` — dacă ceva nu merge, deschizi adresa aia și trimiți ce scrie. (Opțional, pentru depanare de la distanță, logurile pot urca automat în repo — vezi `zion-config.exemplu.json`.)
 
 ## Teste
