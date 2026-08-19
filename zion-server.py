@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.11.0'
+VERSION = '1.12.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -46,15 +46,11 @@ except Exception:
 STATE_PATH = os.path.join(DIR, 'zion-state.json')
 PRESETS = {
     'pool': {'name': '🏊 Deep House Piscină',
-             'query': 'deep house sunset pool party mix 2025'},
+             'query': 'deep house sunset pool party mix 2025', 'mix': True},
     'chill': {'name': '🌅 Dolce Far Niente',
-              'query': 'bossa nova jazz lounge chillout dinner mix'},
+              'query': 'bossa nova jazz lounge chillout dinner mix', 'mix': True},
     'stauc': {'name': '👑 Stauc – Prințul cel Frumos',
-              'sources': [
-                  'https://music.youtube.com/playlist?list=LRSRcRoG663XmTUV3wYhtdV7DVngTwDGfY11A',
-                  'https://music.youtube.com/channel/UCzncUeLJPwcb_BYO8CQbCgA',
-                  'https://music.youtube.com/watch?v=91ArCmT8cF0',
-              ]},
+              'query': 'Stauc', 'mix': False},  # artist: piese, nu mixuri
 }
 # activ = ultima intrare a carei ora a trecut (ordine crescatoare)
 SCHEDULE = [
@@ -694,16 +690,18 @@ def preset_track_ids(key):
             seen = set()
             ids = [i for i in ids if not (i in seen or seen.add(i))][:40]
         elif p.get('query'):
+            is_mix = p.get('mix', True)
+            n = 15 if is_mix else 30   # la artist luam mai multe piese
             with yt_dlp.YoutubeDL({**BASE, 'extract_flat': True}) as ydl:
-                info = ydl.extract_info(f'ytsearch15:{p["query"]}', download=False)
+                info = ydl.extract_info(f'ytsearch{n}:{p["query"]}', download=False)
             for e in (info or {}).get('entries') or []:
                 if not e or not e.get('id'):
                     continue
                 d = e.get('duration') or 0
-                if d and d < 180:   # la mixuri sarim clipurile scurte
+                if is_mix and d and d < 180:   # la mixuri sarim clipurile scurte
                     continue
                 ids.append(e['id'])
-            ids = ids[:10]
+            ids = ids[:10 if is_mix else 25]
     except Exception as ex:
         logger.warning(f'Auto-DJ: preset {key} esuat: {ex}')
         return []
