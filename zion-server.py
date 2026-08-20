@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.14.0'
+VERSION = '1.15.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -109,7 +109,8 @@ SCHEDULE = [
     {'from': '09:00', 'preset': 'pool'},
     {'from': '19:30', 'preset': 'chill'},
 ]
-AUTODJ = {'enabled': False, 'ip': '', 'override_until': 0}
+AUTODJ = {'enabled': False, 'ip': '', 'override_until': 0,
+          'forced': '', 'forced_until': 0}
 
 # ---------- memorie pentru piesele gasite pe YouTube (nume -> id video) ----------
 TRACKS_PATH = os.path.join(DIR, 'zion-tracks.json')
@@ -135,6 +136,8 @@ def load_state():
             s = json.load(f)
         AUTODJ['enabled'] = bool(s.get('autodj_enabled', False))
         AUTODJ['ip'] = s.get('streamer_ip', '') or ''
+        AUTODJ['forced'] = s.get('forced', '') or ''
+        AUTODJ['forced_until'] = float(s.get('forced_until', 0) or 0)
     except Exception:
         pass
 
@@ -143,7 +146,9 @@ def save_state():
     try:
         with open(STATE_PATH, 'w', encoding='utf-8') as f:
             json.dump({'autodj_enabled': AUTODJ['enabled'],
-                       'streamer_ip': AUTODJ['ip']}, f)
+                       'streamer_ip': AUTODJ['ip'],
+                       'forced': AUTODJ.get('forced', ''),
+                       'forced_until': AUTODJ.get('forced_until', 0)}, f)
     except Exception:
         pass
 
@@ -695,6 +700,10 @@ def _now_hm():
 
 
 def active_preset():
+    # daca s-a apasat manual un buton de playlist, acela are prioritate
+    f = AUTODJ.get('forced')
+    if f and f in PRESETS and time.time() < AUTODJ.get('forced_until', 0):
+        return f
     now = _now_hm()
     chosen = SCHEDULE[-1]['preset']  # inainte de prima ora = ultimul de aseara
     for s in SCHEDULE:
@@ -923,6 +932,14 @@ def autodj_play_track(vid, ip):
         return 0
 
 
+def _prefetch_audio(vid):
+    # pregatim din timp linkul piesei urmatoare, ca trecerea sa fie scurta
+    try:
+        audio_url(vid)
+    except Exception:
+        pass
+
+
 def autodj_loop():
     time.sleep(8)
     cur_key, tracks, idx, track_end, fails = None, [], 0, 0, 0
@@ -948,6 +965,8 @@ def autodj_loop():
                 dur = autodj_play_track(tracks[idx], ip)
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
+                if len(tracks) > 1:
+                    threading.Thread(target=_prefetch_audio, args=(tracks[1],), daemon=True).start()
             elif now >= track_end - 1:
                 # trecem la urmatoarea piesa (tranzitie scurta, doar la schimbare)
                 idx += 1
@@ -957,6 +976,8 @@ def autodj_loop():
                 dur = autodj_play_track(tracks[idx], ip)
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
+                nxt = tracks[(idx + 1) % len(tracks)]
+                threading.Thread(target=_prefetch_audio, args=(nxt,), daemon=True).start()
             # GARDA anti-bucla: daca esueaza in lant, incetinim
             if fails > 3:
                 logger.warning('Auto-DJ: esecuri repetate, astept 30s.')
@@ -995,6 +1016,7 @@ def preset_tracks(key):
 def autodj_get():
     return jsonify(enabled=AUTODJ['enabled'], ip=AUTODJ['ip'],
                    active=active_preset(),
+                   forced=(AUTODJ.get('forced') or ''),
                    override=max(0, int(AUTODJ['override_until'] - time.time())))
 
 
@@ -1020,6 +1042,34 @@ def autodj_pause():
     if AUTODJ['enabled']:
         AUTODJ['override_until'] = time.time() + mins * 60
     return jsonify(ok=True, override_min=mins)
+
+
+@app.get('/api/autodj/play/<key>')
+def autodj_play_preset(key):
+    # Butoanele de playlist: redarea o face SERVERUL (merge si cu browserul inchis).
+    if key not in PRESETS:
+        return jsonify(error='preset necunoscut'), 404
+    hours = float(request.args.get('h', '6') or 6)
+    AUTODJ['enabled'] = True
+    AUTODJ['override_until'] = 0          # oprim pauza, preluam noi
+    AUTODJ['forced'] = key
+    AUTODJ['forced_until'] = time.time() + hours * 3600
+    if not AUTODJ['ip']:
+        find_streamer_ip()
+    save_state()
+    logger.info(f'Pornesc playlistul "{PRESETS[key]["name"]}" pe server ({hours}h)')
+    return jsonify(ok=True, playing=key, name=PRESETS[key]['name'], hours=hours)
+
+
+@app.get('/api/autodj/program')
+def autodj_program():
+    # revenire la programul normal (09:00 piscina / 19:30 dolce far niente)
+    AUTODJ['forced'] = ''
+    AUTODJ['forced_until'] = 0
+    AUTODJ['override_until'] = 0
+    save_state()
+    logger.info('Revin la programul normal.')
+    return jsonify(ok=True, active=active_preset())
 
 
 if __name__ == '__main__':

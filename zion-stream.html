@@ -412,9 +412,10 @@ async function refreshAutoDj(){
     const btn = document.getElementById('autodjBtn');
     btn.textContent = autodjOn ? 'Oprește' : 'Pornește';
     btn.classList.toggle('primary', !autodjOn);
-    let txt = autodjOn ? ('Pornit (radio continuu) — acum: ' + (names[st.active]||st.active)) : 'Oprit';
+    let txt = autodjOn ? ('Pornit — acum: ' + (names[st.active]||st.active)) : 'Oprit';
+    if(st.forced) txt += ' (playlist pornit manual)';
     if(autodjOn && st.override>0) txt += ' (pe pauză '+Math.ceil(st.override/60)+' min, controlezi manual)';
-    txt += '. Cântă neîntrerupt; program: 09:00 piscină → 19:30 dolce far niente.';
+    txt += '. Program: 09:00 piscină → 19:30 dolce far niente.';
     document.getElementById('autodjInfo').textContent = txt;
     // butoane preset
     const pr = document.getElementById('presetRow');
@@ -426,6 +427,8 @@ async function refreshAutoDj(){
         b.onclick=()=>playPreset(p.key, p.name);
         pr.appendChild(b);
       });
+      const bp=document.createElement('button'); bp.className='small'; bp.textContent='🕒 Program normal';
+      bp.onclick=backToProgram; pr.appendChild(bp);
       pr.dataset.done='1';
     }
   }catch(e){ document.getElementById('autodjInfo').textContent='Serverul local nu răspunde.'; }
@@ -442,14 +445,23 @@ async function toggleAutoDj(){
   }catch(e){ setStatus('Nu am putut schimba Auto-DJ.', false); }
 }
 async function playPreset(key, name){
-  setStatus('Pregătesc „'+name+'"...');
+  // Redarea o face SERVERUL (merge non-stop, chiar dacă închizi browserul)
+  if(!localSrv()){ setStatus('Playlisturile au nevoie de serverul local.', false); return; }
+  setStatus('Pornesc „'+name+'" pe boxe...');
   try{
-    const j = await fetch(localSrv()+'/api/preset/'+key, {signal:TO(60000)}).then(r=>r.json());
-    if(!j.tracks || !j.tracks.length){ setStatus('Nu am găsit piese pentru „'+name+'" acum.', false); return; }
-    queue = j.tracks.slice(); cur=-1; played.clear(); persist(); renderQueue();
-    playIndex(0);
-    setStatus('Pornesc „'+name+'" ('+j.tracks.length+' piese).', true);
+    const j = await fetch(localSrv()+'/api/autodj/play/'+key, {signal:TO(30000)}).then(r=>r.json());
+    if(j.error){ setStatus('Nu am putut porni „'+name+'": '+j.error, false); return; }
+    setStatus('„'+name+'" pornit. Serverul îl ține non-stop; revine la program după 6 ore (sau apasă „Program normal").', true);
+    setTimeout(refreshAutoDj, 1500);
   }catch(e){ setStatus('Nu am putut porni „'+name+'".', false); }
+}
+async function backToProgram(){
+  if(!localSrv()) return;
+  try{
+    await fetch(localSrv()+'/api/autodj/program', {signal:TO(10000)});
+    setStatus('Am revenit la program: 09:00 piscină → 19:30 dolce far niente.', true);
+    setTimeout(refreshAutoDj, 1200);
+  }catch(e){ setStatus('Nu am putut reveni la program.', false); }
 }
 async function pauseAutoDjIfOn(){
   if(autodjOn && localSrv()){ try{ await fetch(localSrv()+'/api/autodj/pause?min=120', {signal:TO(5000)}); refreshAutoDj(); }catch(e){} }
