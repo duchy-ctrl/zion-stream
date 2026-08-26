@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.15.0'
+VERSION = '1.16.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -943,10 +943,21 @@ def _prefetch_audio(vid):
 def autodj_loop():
     time.sleep(8)
     cur_key, tracks, idx, track_end, fails = None, [], 0, 0, 0
+    next_check = 0      # cand verificam urmatoarea data daca streamerul chiar canta
+    stall = 0           # de cate ori la rand l-am gasit oprit
+    next_idle_log = 0   # ca sa nu umplem logul cand suntem inactivi
+    next_beat = 0       # semn de viata in log, la 5 min
     while True:
         try:
             if not AUTODJ['enabled'] or time.time() < AUTODJ['override_until']:
                 cur_key = None
+                if time.time() > next_idle_log:
+                    next_idle_log = time.time() + 300
+                    if not AUTODJ['enabled']:
+                        logger.info('Auto-DJ: OPRIT (apasa "Pornește" in aplicatie).')
+                    else:
+                        m = int((AUTODJ['override_until'] - time.time()) / 60) + 1
+                        logger.info(f'Auto-DJ: pe pauza inca ~{m} min (control manual).')
                 time.sleep(5)
                 continue
             ip = find_streamer_ip()
@@ -965,6 +976,7 @@ def autodj_loop():
                 dur = autodj_play_track(tracks[idx], ip)
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
+                next_check, stall = now + 30, 0
                 if len(tracks) > 1:
                     threading.Thread(target=_prefetch_audio, args=(tracks[1],), daemon=True).start()
             elif now >= track_end - 1:
@@ -976,8 +988,27 @@ def autodj_loop():
                 dur = autodj_play_track(tracks[idx], ip)
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
+                next_check, stall = now + 30, 0
                 nxt = tracks[(idx + 1) % len(tracks)]
                 threading.Thread(target=_prefetch_audio, args=(nxt,), daemon=True).start()
+            elif now >= next_check:
+                # SUPRAVEGHERE: chiar canta streamerul? (altfel muzica moare in liniste)
+                next_check = now + 20
+                st = streamer_status(ip)
+                if st in ('play', 'load'):
+                    stall = 0
+                    if now > next_beat:
+                        next_beat = now + 300
+                        logger.info(f'Auto-DJ: merge ({cur_key}), mai are ~{int(track_end-now)}s')
+                else:
+                    stall += 1
+                    logger.warning(f'Streamerul nu reda (status="{st}") - reiau (stall={stall})')
+                    if stall >= 3:      # de 3 ori la rand => piesa asta e problema
+                        idx = (idx + 1) % len(tracks)
+                        stall = 0
+                        logger.warning('Trec la piesa urmatoare.')
+                    dur = autodj_play_track(tracks[idx], ip)
+                    track_end = now + (dur if dur > 0 else 300)
             # GARDA anti-bucla: daca esueaza in lant, incetinim
             if fails > 3:
                 logger.warning('Auto-DJ: esecuri repetate, astept 30s.')
