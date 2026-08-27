@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.16.0'
+VERSION = '1.18.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -45,10 +45,12 @@ except Exception:
 # serverul ia mereu mixurile actuale de pe YouTube.
 STATE_PATH = os.path.join(DIR, 'zion-state.json')
 PRESETS = {
-    'pool': {'name': '🏊 Deep House Piscină',
-             'query': 'deep house sunset pool party mix 2025', 'mix': True},
-    'chill': {'name': '🌅 Dolce Far Niente',
-              'query': 'bossa nova jazz lounge chillout dinner mix', 'mix': True},
+    # MIXURI LUNGI (asa vrea Duchy). Daca fluxul se rupe, serverul reia
+    # mixul DE UNDE A RAMAS (nu de la inceput) - vezi autodj_loop.
+    'pool': {'name': '🏊 Deep House Piscină', 'mix': True, 'shuffle': True,
+             'query': 'deep house sunset pool party mix 2025'},
+    'chill': {'name': '🌅 Dolce Far Niente', 'mix': True, 'shuffle': True,
+              'query': 'bossa nova jazz lounge chillout dinner mix'},
     # Lista fixa, luata din playlistul "March-May Recap '26" (Radu Stauceanu).
     # Serverul cauta fiecare piesa pe YouTube o singura data si tine minte rezultatul.
     'stauc': {'name': '👑 Stauc – Prințul cel Frumos', 'mix': False, 'tracks': [
@@ -222,22 +224,30 @@ def ytdlp_cmd():
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
-def stream_mp3(vid, log_tag='audio'):
+def stream_mp3(vid, log_tag='audio', start=0):
     # yt-dlp DESCARCA sunetul (el trece de YouTube) -> ffmpeg il face MP3.
-    # Intoarce un generator de bytes MP3. Erorile reale ajung in log.
+    # start = secunda de la care porneste (pentru a RELUA un mix lung din
+    # locul in care s-a rupt, nu de la inceput).
     yt = ytdlp_cmd()
     ff = ffmpeg_path()
     yurl = f'https://www.youtube.com/watch?v={vid}'
-    p1 = subprocess.Popen(yt + ['-q', '--no-warnings', '--no-part',
-                                 '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
-                                 '-f', 'bestaudio/best', '-o', '-', yurl],
+    ytargs = ['-q', '--no-warnings', '--no-part',
+              '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
+              '-f', 'bestaudio/best']
+    if start and start > 5:
+        # ffmpeg ca "descarcator", cu salt rapid la secunda ceruta
+        ytargs += ['--downloader', 'ffmpeg',
+                   '--downloader-args', f'ffmpeg_i:-ss {int(start)}']
+    ytargs += ['-o', '-', yurl]
+    p1 = subprocess.Popen(yt + ytargs,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
     p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
                            '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', '-'],
                           stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           creationflags=NOWIN)
     p1.stdout.close()  # ca p1 sa primeasca SIGPIPE cand p2 se opreste
-    logger.info(f'{log_tag}: yt-dlp|ffmpeg pornit pentru {vid}')
+    logger.info(f'{log_tag}: yt-dlp|ffmpeg pornit pentru {vid}'
+                + (f' (de la {int(start)}s)' if start and start > 5 else ''))
 
     def gen():
         sent = 0
@@ -537,9 +547,15 @@ def resolve(vid):
 @app.get('/api/audio/<vid>.mp3')
 def audio_mp3(vid):
     # yt-dlp descarca sunetul (trece de YouTube), ffmpeg il face MP3 pentru Arylic.
+    # ?t=SECUNDE => porneste din locul respectiv (reluare mix lung dupa o rupere)
     if not VID_RE.match(vid):
         return jsonify(error='id invalid'), 400
-    return app.response_class(stream_mp3(vid, 'audio'), mimetype='audio/mpeg')
+    try:
+        start = int(float(request.args.get('t', '0') or 0))
+    except Exception:
+        start = 0
+    return app.response_class(stream_mp3(vid, 'audio', start=max(0, start)),
+                              mimetype='audio/mpeg')
 
 
 @app.get('/api/diag/<vid>')
@@ -823,18 +839,27 @@ def preset_track_ids(key):
             seen = set()
             ids = [i for i in ids if not (i in seen or seen.add(i))][:40]
         elif p.get('query'):
-            is_mix = p.get('mix', True)
-            n = 15 if is_mix else 30   # la artist luam mai multe piese
+            is_mix = p.get('mix', False)
+            mind = p.get('mindur', 60)         # sarim intro-uri/clipuri scurte
+            maxd = p.get('maxdur', 900)        # SARIM mixurile de ore (se rup)
             with yt_dlp.YoutubeDL({**BASE, 'extract_flat': True}) as ydl:
-                info = ydl.extract_info(f'ytsearch{n}:{p["query"]}', download=False)
+                info = ydl.extract_info(f'ytsearch40:{p["query"]}', download=False)
             for e in (info or {}).get('entries') or []:
                 if not e or not e.get('id'):
                     continue
                 d = e.get('duration') or 0
-                if is_mix and d and d < 180:   # la mixuri sarim clipurile scurte
+                if is_mix:
+                    if d and d < 180:
+                        continue
+                elif d and (d < mind or d > maxd):
                     continue
                 ids.append(e['id'])
+            if p.get('shuffle'):
+                import random
+                random.shuffle(ids)
             ids = ids[:10 if is_mix else 25]
+            logger.info(f'Preset {key}: {len(ids)} '
+                        + ('mixuri lungi' if is_mix else f'piese ({mind}-{maxd}s)'))
     except Exception as ex:
         logger.warning(f'Auto-DJ: preset {key} esuat: {ex}')
         return []
@@ -913,8 +938,8 @@ def streamer_status(ip):
         return ''
 
 
-def autodj_play_track(vid, ip):
-    # O piesa pe rand, prin releul MP3 (un singur ffmpeg) - usor pe CPU, dovedit.
+def autodj_play_track(vid, ip, start=0):
+    # O piesa pe rand, prin releul MP3. start>0 = continua din locul respectiv.
     try:
         _, dur, _ = audio_url(vid)
     except Exception as ex:
@@ -922,10 +947,15 @@ def autodj_play_track(vid, ip):
         return 0
     from urllib.parse import quote
     url = f'{LAN_URL}/api/audio/{vid}.mp3'
+    if start and start > 5:
+        url += f'?t={int(start)}'
     try:
         requests.get(f'http://{ip}/httpapi.asp?command=setPlayerCmd:play:{quote(url, safe="")}',
                      timeout=6)
-        logger.info(f'Auto-DJ: redau {vid} ({dur}s)')
+        if start and start > 5:
+            logger.info(f'Auto-DJ: CONTINUI {vid} din {int(start)}s (total {dur}s)')
+        else:
+            logger.info(f'Auto-DJ: redau {vid} ({dur}s)')
         return dur
     except Exception as ex:
         logger.warning(f'Auto-DJ: comanda play esuata: {ex}')
@@ -943,6 +973,8 @@ def _prefetch_audio(vid):
 def autodj_loop():
     time.sleep(8)
     cur_key, tracks, idx, track_end, fails = None, [], 0, 0, 0
+    pos0 = 0.0          # secunda din piesa de la care am pornit ultima data
+    started = 0.0       # cand am dat play (ca sa stim cat s-a scurs din mix)
     next_check = 0      # cand verificam urmatoarea data daca streamerul chiar canta
     stall = 0           # de cate ori la rand l-am gasit oprit
     next_idle_log = 0   # ca sa nu umplem logul cand suntem inactivi
@@ -977,6 +1009,7 @@ def autodj_loop():
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
                 next_check, stall = now + 30, 0
+                pos0, started = 0.0, now
                 if len(tracks) > 1:
                     threading.Thread(target=_prefetch_audio, args=(tracks[1],), daemon=True).start()
             elif now >= track_end - 1:
@@ -989,6 +1022,7 @@ def autodj_loop():
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
                 next_check, stall = now + 30, 0
+                pos0, started = 0.0, now
                 nxt = tracks[(idx + 1) % len(tracks)]
                 threading.Thread(target=_prefetch_audio, args=(nxt,), daemon=True).start()
             elif now >= next_check:
@@ -1002,13 +1036,23 @@ def autodj_loop():
                         logger.info(f'Auto-DJ: merge ({cur_key}), mai are ~{int(track_end-now)}s')
                 else:
                     stall += 1
-                    logger.warning(f'Streamerul nu reda (status="{st}") - reiau (stall={stall})')
-                    if stall >= 3:      # de 3 ori la rand => piesa asta e problema
+                    # cat s-a scurs din mix pana s-a rupt
+                    elapsed = pos0 + max(0.0, now - started)
+                    if stall <= 3 and elapsed > 30:
+                        # CONTINUAM mixul din locul rupt (nu de la inceput!)
+                        logger.warning(f'Streamerul nu reda (status="{st}") - continui din {int(elapsed)}s (stall={stall})')
+                        dur = autodj_play_track(tracks[idx], ip, start=elapsed)
+                        pos0, started = elapsed, now
+                        track_end = now + max(30, (dur - elapsed) if dur > elapsed else 300)
+                    else:
+                        # nu merge nici cu reluare => trecem la mixul urmator
                         idx = (idx + 1) % len(tracks)
                         stall = 0
-                        logger.warning('Trec la piesa urmatoare.')
-                    dur = autodj_play_track(tracks[idx], ip)
-                    track_end = now + (dur if dur > 0 else 300)
+                        logger.warning(f'Nu pot relua (status="{st}") - trec la piesa urmatoare.')
+                        dur = autodj_play_track(tracks[idx], ip)
+                        pos0, started = 0.0, now
+                        track_end = now + (dur if dur > 0 else 300)
+                    next_check = now + 30
             # GARDA anti-bucla: daca esueaza in lant, incetinim
             if fails > 3:
                 logger.warning('Auto-DJ: esecuri repetate, astept 30s.')
