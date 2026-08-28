@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.18.0'
+VERSION = '1.19.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -51,6 +51,10 @@ PRESETS = {
              'query': 'deep house sunset pool party mix 2025'},
     'chill': {'name': '🌅 Dolce Far Niente', 'mix': True, 'shuffle': True,
               'query': 'bossa nova jazz lounge chillout dinner mix'},
+    # Playlist COLABORATIV: oricine adauga piese in el, iar serverul verifica
+    # lista la fiecare 10 minute si le preia automat.
+    'staucdj': {'name': '🎧 Stauc DJ', 'mix': False, 'refresh': 600,
+                'sources': ['https://music.youtube.com/playlist?list=PLda1zHZOq304']},
     # Lista fixa, luata din playlistul "March-May Recap '26" (Radu Stauceanu).
     # Serverul cauta fiecare piesa pe YouTube o singura data si tine minte rezultatul.
     'stauc': {'name': '👑 Stauc – Prințul cel Frumos', 'mix': False, 'tracks': [
@@ -830,14 +834,18 @@ def preset_track_ids(key):
         return ids
     try:
         if p.get('sources'):
-            # buton pe baza de playlist/canal/piesa concreta
+            # buton pe baza de playlist (inclusiv colaborativ) / canal / piesa
             for url in p['sources']:
-                ids += _ids_from_url(url, limit=40)
-                if len(ids) >= 40:
+                ids += _ids_from_url(url, limit=200)
+                if len(ids) >= 200:
                     break
             # dedupe pastrand ordinea
             seen = set()
-            ids = [i for i in ids if not (i in seen or seen.add(i))][:40]
+            ids = [i for i in ids if not (i in seen or seen.add(i))][:200]
+            if p.get('shuffle'):
+                import random
+                random.shuffle(ids)
+            logger.info(f'Preset {key}: {len(ids)} piese din playlist')
         elif p.get('query'):
             is_mix = p.get('mix', False)
             mind = p.get('mindur', 60)         # sarim intro-uri/clipuri scurte
@@ -864,7 +872,8 @@ def preset_track_ids(key):
         logger.warning(f'Auto-DJ: preset {key} esuat: {ex}')
         return []
     if ids:
-        _PRESET_CACHE[key] = (now + 30 * 60, ids)
+        # 'refresh' = cat de des recitim lista (playlist colaborativ: 10 min)
+        _PRESET_CACHE[key] = (now + p.get('refresh', 30 * 60), ids)
     return ids
 
 
@@ -977,6 +986,7 @@ def autodj_loop():
     started = 0.0       # cand am dat play (ca sa stim cat s-a scurs din mix)
     next_check = 0      # cand verificam urmatoarea data daca streamerul chiar canta
     stall = 0           # de cate ori la rand l-am gasit oprit
+    next_refresh = 0    # cand recitim playlistul colaborativ (piese noi)
     next_idle_log = 0   # ca sa nu umplem logul cand suntem inactivi
     next_beat = 0       # semn de viata in log, la 5 min
     while True:
@@ -1010,6 +1020,7 @@ def autodj_loop():
                 fails = 0 if dur > 0 else fails + 1
                 next_check, stall = now + 30, 0
                 pos0, started = 0.0, now
+                next_refresh = now + PRESETS.get(want, {}).get('refresh', 0)
                 if len(tracks) > 1:
                     threading.Thread(target=_prefetch_audio, args=(tracks[1],), daemon=True).start()
             elif now >= track_end - 1:
@@ -1053,6 +1064,17 @@ def autodj_loop():
                         pos0, started = 0.0, now
                         track_end = now + (dur if dur > 0 else 300)
                     next_check = now + 30
+            # PLAYLIST COLABORATIV: recitim lista si punem piesele noi la rand
+            rf = PRESETS.get(cur_key, {}).get('refresh', 0)
+            if cur_key and rf and now >= next_refresh:
+                next_refresh = now + rf
+                fresh = preset_track_ids(cur_key)
+                if fresh:
+                    noi = [v for v in fresh if v not in tracks]
+                    if noi:
+                        tracks[idx + 1:idx + 1] = noi   # se aud imediat dupa piesa curenta
+                        logger.info(f'{cur_key}: {len(noi)} piese noi in playlist - le pun la rand')
+
             # GARDA anti-bucla: daca esueaza in lant, incetinim
             if fails > 3:
                 logger.warning('Auto-DJ: esecuri repetate, astept 30s.')
