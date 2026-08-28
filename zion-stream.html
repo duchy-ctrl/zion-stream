@@ -42,6 +42,20 @@
   #modal .opt{display:block;width:100%;text-align:left;margin-top:8px;background:#141a21;}
   .plhead{font-size:15px;font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .pltracks{margin-left:6px;border-left:2px solid #2c3742;padding-left:6px;}
+  /* --- telefon: butoane mai mari, mesaje vizibile oriunde pe pagina --- */
+  button{min-height:44px;}
+  button.small,button.tiny{min-height:38px;}
+  #toast{position:fixed;left:8px;right:8px;bottom:96px;max-width:624px;margin:0 auto;
+         background:#11331f;color:#eaffef;border:1px solid #2ecc71;border-radius:10px;
+         padding:12px 14px;font-size:14px;line-height:1.3;z-index:20;display:none;
+         box-shadow:0 6px 24px rgba(0,0,0,.45);}
+  #toast.err{background:#3a1414;color:#ffecec;border-color:var(--red);}
+  @media (max-width:520px){
+    body{padding:8px;padding-bottom:170px;}
+    h1{font-size:18px;}
+    .card{padding:10px;}
+    .row button{flex:1 1 46%;}
+  }
 </style>
 </head>
 <body>
@@ -94,6 +108,10 @@
     <button class="primary" style="flex:1" onclick="doSearch()">Caută</button>
     <button onclick="pasteLink()">Am un link</button>
   </div>
+  <div class="row">
+    <button class="primary" style="flex:1" onclick="playCopied(true)">📋 Redă ce am copiat (din YouTube)</button>
+    <button onclick="playCopied(false)">➕ La rând</button>
+  </div>
   <div id="results"></div>
 </div>
 
@@ -126,6 +144,7 @@
   </div>
 </div>
 
+<div id="toast" onclick="this.style.display='none'"></div>
 <div id="modal" onclick="if(event.target===this)closeModal()"><div class="box" id="modalBox"></div></div>
 
 <script>
@@ -177,7 +196,17 @@ function persist(){
   localStorage.setItem('shuffle', shuffle?'1':'0');
   localStorage.setItem('repeat', repeat?'1':'0');
 }
-function setStatus(m, ok){ const s=document.getElementById('status'); s.textContent=m; s.style.color = ok===false?'var(--red)':(ok?'var(--accent)':'var(--mut)'); }
+let _toastT = null;
+function setStatus(m, ok){
+  const s=document.getElementById('status'); s.textContent=m;
+  s.style.color = ok===false?'var(--red)':(ok?'var(--accent)':'var(--mut)');
+  // pe telefon mesajul din card nu se vede (e sus), asa ca il aratam si jos
+  const t=document.getElementById('toast');
+  if(t){
+    t.textContent=m; t.classList.toggle('err', ok===false); t.style.display='block';
+    clearTimeout(_toastT); _toastT=setTimeout(()=>{ t.style.display='none'; }, ok===false?9000:5000);
+  }
+}
 function saveIp(){ ip = document.getElementById('ip').value.trim(); localStorage.setItem('arylicIp', ip); setStatus('IP salvat: '+ip, true); }
 function savePiped(){ localStorage.setItem('pipedCustom', document.getElementById('pipedCustom').value.trim()); setStatus('Instanță salvată.', true); }
 function pipedList(){
@@ -399,6 +428,26 @@ async function doUpdate(){
       if(tries > 40){ clearInterval(iv); btn.disabled=false; btn.textContent='⟳ Verifică update'; setStatus('Update-ul durează mai mult; reîncarcă pagina în curând.', false); }
     }, 3000);
   }catch(e){ btn.disabled=false; btn.textContent='⟳ Verifică update'; setStatus('Nu am putut verifica update-ul.', false); }
+}
+
+// ---- "Redă ce am copiat": link din YouTube -> boxe, prin server ----
+async function playCopied(acum){
+  if(!localSrv()){ setStatus('Are nevoie de serverul local (pornit pe PC).', false); return; }
+  let link = '';
+  try{ link = (await navigator.clipboard.readText() || '').trim(); }catch(e){}
+  if(!/youtu/.test(link)){
+    link = (prompt('Lipește linkul din YouTube (Share → Copy link):', link || '') || '').trim();
+  }
+  if(!link){ setStatus('N-am primit niciun link.', false); return; }
+  setStatus(acum ? 'Pornesc pe boxe...' : 'Pun la rând...');
+  try{
+    const j = await fetch(localSrv()+'/api/queue/add?now='+(acum?'1':'0')+'&url='+encodeURIComponent(link),
+                          {signal:TO(30000)}).then(r=>r.json());
+    if(j.error){ setStatus(j.error, false); return; }
+    setStatus(acum ? ('Gata — se aude în câteva secunde ('+j.added+' piesă/piese).')
+                   : ('Adăugat la rând ('+j.added+'). Se aude după piesa curentă.'), true);
+    setTimeout(refreshAutoDj, 2000);
+  }catch(e){ setStatus('Nu am putut trimite linkul către boxe.', false); }
 }
 
 // ---- Auto-DJ ----

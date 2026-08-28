@@ -43,7 +43,8 @@ echo [4/6] Pun paznicul si pornirea automata cu Windows...
 
 echo [5/6] Firewall si scurtatura pe Desktop...
 netsh advfirewall firewall delete rule name="Zion Stream" >nul 2>&1
-netsh advfirewall firewall add rule name="Zion Stream" dir=in action=allow protocol=TCP localport=8321 profile=private,domain >nul 2>&1
+rem profile=any: Windows marcheaza des reteaua localului ca "Public" si altfel telefoanele sunt blocate
+netsh advfirewall firewall add rule name="Zion Stream" dir=in action=allow protocol=TCP localport=8321 profile=any >nul 2>&1
 (
   echo [InternetShortcut]
   echo URL=http://localhost:8321

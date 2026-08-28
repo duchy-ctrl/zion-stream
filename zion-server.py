@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.19.0'
+VERSION = '1.20.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -117,6 +117,9 @@ SCHEDULE = [
 ]
 AUTODJ = {'enabled': False, 'ip': '', 'override_until': 0,
           'forced': '', 'forced_until': 0}
+# Cereri venite din aplicatie ("Reda ce am copiat"): se aud imediat / la rand
+PENDING = []        # [{'vid':..., 'now':True/False}]
+PENDING_LOCK = threading.Lock()
 
 # ---------- memorie pentru piesele gasite pe YouTube (nume -> id video) ----------
 TRACKS_PATH = os.path.join(DIR, 'zion-tracks.json')
@@ -1009,6 +1012,17 @@ def autodj_loop():
                 continue
             want = active_preset()
             now = time.time()
+            # CERERI din aplicatie ("Reda ce am copiat") - au prioritate
+            if PENDING and tracks:
+                with PENDING_LOCK:
+                    req = PENDING.pop(0)
+                v, imediat = req['vid'], req.get('now')
+                tracks[idx + 1:idx + 1] = [v]
+                if imediat:
+                    track_end = now        # sarim la ea in urmatoarele secunde
+                    logger.info(f'Cerere: {v} - o pun acum')
+                else:
+                    logger.info(f'Cerere: {v} - urmeaza dupa piesa curenta')
             if want != cur_key or not tracks:
                 t = preset_track_ids(want)
                 if not t:
@@ -1167,6 +1181,35 @@ def autodj_program():
     save_state()
     logger.info('Revin la programul normal.')
     return jsonify(ok=True, active=active_preset())
+
+
+@app.get('/api/queue/add')
+def queue_add():
+    # "Reda ce am copiat": primeste un link YouTube (piesa sau playlist) si
+    # il pune la boxe prin server. now=1 => se aude imediat.
+    url = (request.args.get('url') or '').strip()
+    now_flag = (request.args.get('now', '1') in ('1', 'true', 'on'))
+    vids = []
+    m = re.search(r'(?:v=|youtu\.be/|shorts/|/live/)([A-Za-z0-9_-]{11})', url)
+    if m:
+        vids = [m.group(1)]
+    else:
+        pl = re.search(r'[?&]list=([A-Za-z0-9_-]{10,})', url)
+        if pl and not pl.group(1).startswith('RD'):
+            vids = _ids_from_url(url, limit=50)
+    if not vids:
+        return jsonify(error='Nu recunosc linkul (trimite un link de piesa sau playlist YouTube).'), 400
+    AUTODJ['enabled'] = True
+    AUTODJ['override_until'] = 0
+    if not AUTODJ['ip']:
+        find_streamer_ip()
+    save_state()
+    with PENDING_LOCK:
+        for i, v in enumerate(vids):
+            PENDING.append({'vid': v, 'now': now_flag and i == 0})
+    logger.info(f'Cerere din aplicatie: {len(vids)} piese '
+                + ('- se aud imediat' if now_flag else '- puse la rand'))
+    return jsonify(ok=True, added=len(vids), now=now_flag)
 
 
 if __name__ == '__main__':
