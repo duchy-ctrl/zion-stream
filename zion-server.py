@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.20.0'
+VERSION = '1.21.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -240,16 +240,17 @@ def stream_mp3(vid, log_tag='audio', start=0):
     yurl = f'https://www.youtube.com/watch?v={vid}'
     ytargs = ['-q', '--no-warnings', '--no-part',
               '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
-              '-f', 'bestaudio/best']
-    if start and start > 5:
-        # ffmpeg ca "descarcator", cu salt rapid la secunda ceruta
-        ytargs += ['--downloader', 'ffmpeg',
-                   '--downloader-args', f'ffmpeg_i:-ss {int(start)}']
-    ytargs += ['-o', '-', yurl]
+              '-f', 'bestaudio/best', '-o', '-', yurl]
+    # SALTUL (start>0) se face in ffmpeg-ul NOSTRU (-ss inainte de -i pipe:0),
+    # NU cu "--downloader ffmpeg": acela descarca fara protectiile yt-dlp si
+    # YouTube il sugruma la viteza mica => muzica se rupea la ~50s dupa reluare.
+    # Asa, descarcarea ramane pe canalul dovedit, iar ffmpeg doar sare peste inceput.
+    ff_seek = ['-ss', str(int(start))] if start and start > 5 else []
     p1 = subprocess.Popen(yt + ytargs,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
-    p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
-                           '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', '-'],
+    p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error'] + ff_seek
+                          + ['-i', 'pipe:0',
+                             '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', '-'],
                           stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           creationflags=NOWIN)
     p1.stdout.close()  # ca p1 sa primeasca SIGPIPE cand p2 se opreste
@@ -860,7 +861,8 @@ def preset_track_ids(key):
                     continue
                 d = e.get('duration') or 0
                 if is_mix:
-                    if d and d < 180:
+                    # sub 3 min nu e mix; peste 2h devine fragil la redare lunga
+                    if d and (d < 180 or d > 7200):
                         continue
                 elif d and (d < mind or d > maxd):
                     continue
@@ -987,6 +989,7 @@ def autodj_loop():
     cur_key, tracks, idx, track_end, fails = None, [], 0, 0, 0
     pos0 = 0.0          # secunda din piesa de la care am pornit ultima data
     started = 0.0       # cand am dat play (ca sa stim cat s-a scurs din mix)
+    resumes = 0         # cate reluari a cerut piesa curenta (total, nu la rand)
     next_check = 0      # cand verificam urmatoarea data daca streamerul chiar canta
     stall = 0           # de cate ori la rand l-am gasit oprit
     next_refresh = 0    # cand recitim playlistul colaborativ (piese noi)
@@ -1032,7 +1035,7 @@ def autodj_loop():
                 dur = autodj_play_track(tracks[idx], ip)
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
-                next_check, stall = now + 30, 0
+                next_check, stall, resumes = now + 30, 0, 0
                 pos0, started = 0.0, now
                 next_refresh = now + PRESETS.get(want, {}).get('refresh', 0)
                 if len(tracks) > 1:
@@ -1046,7 +1049,7 @@ def autodj_loop():
                 dur = autodj_play_track(tracks[idx], ip)
                 track_end = now + (dur if dur > 0 else 300)
                 fails = 0 if dur > 0 else fails + 1
-                next_check, stall = now + 30, 0
+                next_check, stall, resumes = now + 30, 0, 0
                 pos0, started = 0.0, now
                 nxt = tracks[(idx + 1) % len(tracks)]
                 threading.Thread(target=_prefetch_audio, args=(nxt,), daemon=True).start()
@@ -1061,19 +1064,20 @@ def autodj_loop():
                         logger.info(f'Auto-DJ: merge ({cur_key}), mai are ~{int(track_end-now)}s')
                 else:
                     stall += 1
+                    resumes += 1
                     # cat s-a scurs din mix pana s-a rupt
                     elapsed = pos0 + max(0.0, now - started)
-                    if stall <= 3 and elapsed > 30:
+                    if stall <= 3 and resumes <= 4 and elapsed > 30:
                         # CONTINUAM mixul din locul rupt (nu de la inceput!)
-                        logger.warning(f'Streamerul nu reda (status="{st}") - continui din {int(elapsed)}s (stall={stall})')
+                        logger.warning(f'Streamerul nu reda (status="{st}") - continui din {int(elapsed)}s (reluarea {resumes})')
                         dur = autodj_play_track(tracks[idx], ip, start=elapsed)
                         pos0, started = elapsed, now
                         track_end = now + max(30, (dur - elapsed) if dur > elapsed else 300)
                     else:
-                        # nu merge nici cu reluare => trecem la mixul urmator
+                        # piesa asta cere prea multe reluari azi => mergem mai departe
                         idx = (idx + 1) % len(tracks)
-                        stall = 0
-                        logger.warning(f'Nu pot relua (status="{st}") - trec la piesa urmatoare.')
+                        stall, resumes = 0, 0
+                        logger.warning(f'Piesa tot cade (status="{st}") - trec la urmatoarea.')
                         dur = autodj_play_track(tracks[idx], ip)
                         pos0, started = 0.0, now
                         track_end = now + (dur if dur > 0 else 300)
@@ -1097,6 +1101,11 @@ def autodj_loop():
         except Exception:
             logger.exception('Auto-DJ: eroare in bucla')
         time.sleep(3)
+
+
+@app.get('/favicon.ico')
+def favicon():
+    return ('', 204)
 
 
 @app.get('/api/presets')
