@@ -17,3 +17,5 @@ dist/
 
 # memorie locala cu piesele gasite
 zion-tracks.json
+zion-urls.json
+muzica/

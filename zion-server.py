@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.21.0'
+VERSION = '1.22.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -44,6 +44,17 @@ except Exception:
 # Playlisturile sunt CAUTARI (nu linkuri fixe) ca sa nu moara niciodata:
 # serverul ia mereu mixurile actuale de pe YouTube.
 STATE_PATH = os.path.join(DIR, 'zion-state.json')
+# Muzica proprie (MP3-uri urcate din aplicatie) + linkuri non-YouTube (TikTok)
+MUSIC_DIR = os.path.join(DIR, 'muzica')
+os.makedirs(MUSIC_DIR, exist_ok=True)
+URLS_PATH = os.path.join(DIR, 'zion-urls.json')
+_EXT_URLS = {}            # 'u:<hash>' -> {'url':..., 'dur':...}
+try:
+    with open(URLS_PATH, encoding='utf-8') as f:
+        _EXT_URLS = json.load(f)
+except Exception:
+    pass
+_FILE_DURS = {}           # nume fisier -> durata (secunde)
 PRESETS = {
     # MIXURI LUNGI (asa vrea Duchy). Daca fluxul se rupe, serverul reia
     # mixul DE UNDE A RAMAS (nu de la inceput) - vezi autodj_loop.
@@ -231,13 +242,14 @@ def ytdlp_cmd():
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
-def stream_mp3(vid, log_tag='audio', start=0):
-    # yt-dlp DESCARCA sunetul (el trece de YouTube) -> ffmpeg il face MP3.
+def stream_mp3(vid, log_tag='audio', start=0, src=None):
+    # yt-dlp DESCARCA sunetul (el trece de YouTube/TikTok) -> ffmpeg il face MP3.
     # start = secunda de la care porneste (pentru a RELUA un mix lung din
     # locul in care s-a rupt, nu de la inceput).
+    # src = link complet (TikTok etc.); fara src, vid e un id de YouTube.
     yt = ytdlp_cmd()
     ff = ffmpeg_path()
-    yurl = f'https://www.youtube.com/watch?v={vid}'
+    yurl = src or f'https://www.youtube.com/watch?v={vid}'
     ytargs = ['-q', '--no-warnings', '--no-part',
               '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
               '-f', 'bestaudio/best', '-o', '-', yurl]
@@ -285,6 +297,69 @@ def stream_mp3(vid, log_tag='audio', start=0):
                     pass
                 logger.warning(f'{log_tag}: {vid} audio gol. yt-dlp: {e1.decode(errors="replace")} | ffmpeg: {e2.decode(errors="replace")}')
     return gen()
+
+
+SAFE_NAME_RE = re.compile(r'[^0-9A-Za-zĂÂÎȘȚăâîșț &()\[\].,\'_-]+')
+MUSIC_EXTS = ('.mp3', '.m4a', '.aac', '.wav', '.flac', '.ogg', '.opus', '.wma')
+
+
+def safe_music_name(name):
+    name = os.path.basename(name or '').strip()
+    name = SAFE_NAME_RE.sub('_', name)[:120]
+    if not name or os.path.splitext(name)[1].lower() not in MUSIC_EXTS:
+        return None
+    return name
+
+
+def file_duration(path):
+    # durata unui fisier audio, citita din ffmpeg (nu avem ffprobe in exe)
+    if path in _FILE_DURS:
+        return _FILE_DURS[path]
+    dur = 0
+    try:
+        p = subprocess.run([ffmpeg_path(), '-hide_banner', '-i', path],
+                           capture_output=True, timeout=20, creationflags=NOWIN)
+        m = re.search(rb'Duration: (\d+):(\d+):(\d+)', p.stderr)
+        if m:
+            h, mi, s = (int(x) for x in m.groups())
+            dur = h * 3600 + mi * 60 + s
+    except Exception:
+        pass
+    _FILE_DURS[path] = dur
+    return dur
+
+
+def stream_file_mp3(path, start=0):
+    # fisier local -> MP3 pentru Arylic (transcodam mereu, ca sa fie sigur)
+    ff_seek = ['-ss', str(int(start))] if start and start > 5 else []
+    p = subprocess.Popen([ffmpeg_path(), '-hide_banner', '-loglevel', 'error'] + ff_seek
+                         + ['-i', path,
+                            '-vn', '-ar', '44100', '-ac', '2', '-b:a', '192k', '-f', 'mp3', '-'],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN)
+    logger.info(f'audio: fisier local "{os.path.basename(path)}"'
+                + (f' (de la {int(start)}s)' if start and start > 5 else ''))
+
+    def gen():
+        try:
+            while True:
+                chunk = p.stdout.read(16384)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                p.kill()
+            except Exception:
+                pass
+    return gen()
+
+
+def save_ext_urls():
+    try:
+        with open(URLS_PATH, 'w', encoding='utf-8') as f:
+            json.dump(_EXT_URLS, f)
+    except Exception:
+        pass
 
 
 # ---------- auto-update din GitHub ----------
@@ -564,6 +639,84 @@ def audio_mp3(vid):
         start = 0
     return app.response_class(stream_mp3(vid, 'audio', start=max(0, start)),
                               mimetype='audio/mpeg')
+
+
+def _start_arg():
+    try:
+        return max(0, int(float(request.args.get('t', '0') or 0)))
+    except Exception:
+        return 0
+
+
+@app.get('/api/audio/file/<path:name>')
+def audio_file(name):
+    # MP3/M4A/etc. din sertarul de muzica (C:\ZionStream\muzica)
+    name = safe_music_name(name)
+    if not name:
+        return jsonify(error='nume invalid'), 400
+    path = os.path.join(MUSIC_DIR, name)
+    if not os.path.isfile(path):
+        return jsonify(error='fisierul nu exista'), 404
+    return app.response_class(stream_file_mp3(path, start=_start_arg()),
+                              mimetype='audio/mpeg')
+
+
+@app.get('/api/audio/ext/<key>.mp3')
+def audio_ext(key):
+    # link extern (TikTok etc.) inregistrat prin /api/queue/add
+    ent = _EXT_URLS.get('u:' + key) or {}
+    if not ent.get('url'):
+        return jsonify(error='link necunoscut'), 404
+    return app.response_class(stream_mp3(key, 'audio-ext', start=_start_arg(),
+                                         src=ent['url']),
+                              mimetype='audio/mpeg')
+
+
+@app.post('/api/music/upload')
+def music_upload():
+    # urci un MP3 din aplicatie (merge si de pe telefon)
+    f = request.files.get('file')
+    name = safe_music_name(f.filename if f else '')
+    if not f or not name:
+        return jsonify(error='Trimite un fisier audio (mp3, m4a, wav, flac, ogg).'), 400
+    path = os.path.join(MUSIC_DIR, name)
+    f.save(path)
+    if os.path.getsize(path) > 300 * 1024 * 1024:
+        os.remove(path)
+        return jsonify(error='Fisier prea mare (max 300MB).'), 400
+    dur = file_duration(path)
+    logger.info(f'Muzica: am primit "{name}" ({dur}s)')
+    return jsonify(ok=True, name=name, dur=dur)
+
+
+@app.get('/api/music/list')
+def music_list():
+    out = []
+    try:
+        for n in sorted(os.listdir(MUSIC_DIR)):
+            if os.path.splitext(n)[1].lower() in MUSIC_EXTS:
+                out.append({'name': n})
+    except Exception:
+        pass
+    return jsonify(files=out)
+
+
+@app.get('/api/music/play')
+def music_play():
+    # pune un fisier din sertar la boxe: ?name=...&now=1
+    name = safe_music_name(request.args.get('name', ''))
+    if not name or not os.path.isfile(os.path.join(MUSIC_DIR, name)):
+        return jsonify(error='fisierul nu exista'), 404
+    now_flag = (request.args.get('now', '1') in ('1', 'true', 'on'))
+    AUTODJ['enabled'] = True
+    AUTODJ['override_until'] = 0
+    if not AUTODJ['ip']:
+        find_streamer_ip()
+    save_state()
+    with PENDING_LOCK:
+        PENDING.append({'vid': 'f:' + name, 'now': now_flag})
+    logger.info(f'Muzica: "{name}" ' + ('- acum' if now_flag else '- la rand'))
+    return jsonify(ok=True, name=name, now=now_flag)
 
 
 @app.get('/api/diag/<vid>')
@@ -954,15 +1107,29 @@ def streamer_status(ip):
 
 def autodj_play_track(vid, ip, start=0):
     # O piesa pe rand, prin releul MP3. start>0 = continua din locul respectiv.
-    try:
-        _, dur, _ = audio_url(vid)
-    except Exception as ex:
-        logger.warning(f'Auto-DJ: resolve esuat {vid}: {ex}')
-        return 0
+    # vid poate fi: id YouTube (11 caractere), 'f:<fisier>' (MP3 local) sau
+    # 'u:<hash>' (link extern, ex. TikTok, tinut in _EXT_URLS).
     from urllib.parse import quote
-    url = f'{LAN_URL}/api/audio/{vid}.mp3'
+    if vid.startswith('f:'):
+        name = vid[2:]
+        dur = file_duration(os.path.join(MUSIC_DIR, name))
+        url = f'{LAN_URL}/api/audio/file/{quote(name)}'
+    elif vid.startswith('u:'):
+        ent = _EXT_URLS.get(vid) or {}
+        if not ent.get('url'):
+            logger.warning(f'Auto-DJ: link extern necunoscut {vid}')
+            return 0
+        dur = int(ent.get('dur') or 0)
+        url = f'{LAN_URL}/api/audio/ext/{vid[2:]}.mp3'
+    else:
+        try:
+            _, dur, _ = audio_url(vid)
+        except Exception as ex:
+            logger.warning(f'Auto-DJ: resolve esuat {vid}: {ex}')
+            return 0
+        url = f'{LAN_URL}/api/audio/{vid}.mp3'
     if start and start > 5:
-        url += f'?t={int(start)}'
+        url += ('&' if '?' in url else '?') + f't={int(start)}'
     try:
         requests.get(f'http://{ip}/httpapi.asp?command=setPlayerCmd:play:{quote(url, safe="")}',
                      timeout=6)
@@ -979,7 +1146,8 @@ def autodj_play_track(vid, ip, start=0):
 def _prefetch_audio(vid):
     # pregatim din timp linkul piesei urmatoare, ca trecerea sa fie scurta
     try:
-        audio_url(vid)
+        if not vid.startswith(('f:', 'u:')):
+            audio_url(vid)
     except Exception:
         pass
 
@@ -1194,20 +1362,36 @@ def autodj_program():
 
 @app.get('/api/queue/add')
 def queue_add():
-    # "Reda ce am copiat": primeste un link YouTube (piesa sau playlist) si
-    # il pune la boxe prin server. now=1 => se aude imediat.
+    # "Reda ce am copiat": link YouTube (piesa/playlist) sau TikTok,
+    # pus la boxe prin server. now=1 => se aude imediat.
     url = (request.args.get('url') or '').strip()
     now_flag = (request.args.get('now', '1') in ('1', 'true', 'on'))
     vids = []
     m = re.search(r'(?:v=|youtu\.be/|shorts/|/live/)([A-Za-z0-9_-]{11})', url)
+    tik = re.match(r'https?://(?:www\.|vm\.|vt\.|m\.)?tiktok\.com/\S+', url)
     if m:
         vids = [m.group(1)]
+    elif tik:
+        # TikTok: tinem minte linkul sub o cheie scurta; yt-dlp stie sa-l redea
+        import hashlib
+        key = 'u:' + hashlib.sha1(url.encode()).hexdigest()[:12]
+        dur = 0
+        try:
+            with yt_dlp.YoutubeDL({**BASE, 'quiet': True}) as ydl:
+                info = ydl.extract_info(url, download=False)
+            dur = int((info or {}).get('duration') or 0)
+        except Exception as ex:
+            logger.warning(f'TikTok: nu am putut citi linkul: {ex}')
+            return jsonify(error='Nu am putut citi linkul TikTok (e public videoclipul?).'), 400
+        _EXT_URLS[key] = {'url': url, 'dur': dur}
+        save_ext_urls()
+        vids = [key]
     else:
         pl = re.search(r'[?&]list=([A-Za-z0-9_-]{10,})', url)
         if pl and not pl.group(1).startswith('RD'):
             vids = _ids_from_url(url, limit=50)
     if not vids:
-        return jsonify(error='Nu recunosc linkul (trimite un link de piesa sau playlist YouTube).'), 400
+        return jsonify(error='Nu recunosc linkul (YouTube sau TikTok).'), 400
     AUTODJ['enabled'] = True
     AUTODJ['override_until'] = 0
     if not AUTODJ['ip']:

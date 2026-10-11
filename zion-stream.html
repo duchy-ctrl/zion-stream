@@ -109,10 +109,19 @@
     <button onclick="pasteLink()">Am un link</button>
   </div>
   <div class="row">
-    <button class="primary" style="flex:1" onclick="playCopied(true)">📋 Redă ce am copiat (din YouTube)</button>
+    <button class="primary" style="flex:1" onclick="playCopied(true)">📋 Redă ce am copiat (YouTube / TikTok)</button>
     <button onclick="playCopied(false)">➕ La rând</button>
   </div>
   <div id="results"></div>
+</div>
+
+<div class="card">
+  <b>🎵 Muzica mea (MP3)</b>
+  <div class="row">
+    <input type="file" id="musicFile" accept=".mp3,.m4a,.aac,.wav,.flac,.ogg,.opus,.wma,audio/*" style="flex:1;min-width:0">
+    <button class="primary" onclick="uploadMusic()">⬆ Urcă</button>
+  </div>
+  <div id="musicList" class="empty">Se încarcă...</div>
 </div>
 
 <div class="card">
@@ -187,6 +196,7 @@ if(!localStorage.getItem('localSrv') && location.protocol.indexOf('http')===0){
 }
 renderQueue(); renderPlaylists(); syncToggles(); renderPipedSel();
 setTimeout(refreshAutoDj, 800); setInterval(refreshAutoDj, 60000);
+setTimeout(()=>{ try{ refreshMusic(); }catch(e){} }, 1200);
 setTimeout(showVersion, 600);
 
 function persist(){
@@ -430,13 +440,51 @@ async function doUpdate(){
   }catch(e){ btn.disabled=false; btn.textContent='⟳ Verifică update'; setStatus('Nu am putut verifica update-ul.', false); }
 }
 
-// ---- "Redă ce am copiat": link din YouTube -> boxe, prin server ----
+// ---- Muzica mea: MP3-uri urcate pe server ----
+async function uploadMusic(){
+  if(!localSrv()){ setStatus('Are nevoie de serverul local (pornit pe PC).', false); return; }
+  const inp = document.getElementById('musicFile');
+  if(!inp.files || !inp.files[0]){ setStatus('Alege întâi un fișier audio.', false); return; }
+  const fd = new FormData(); fd.append('file', inp.files[0]);
+  setStatus('Urc fișierul...');
+  try{
+    const j = await fetch(localSrv()+'/api/music/upload', {method:'POST', body:fd}).then(r=>r.json());
+    if(j.error){ setStatus(j.error, false); return; }
+    setStatus('Am primit „'+j.name+'”.', true);
+    inp.value = '';
+    refreshMusic();
+  }catch(e){ setStatus('Nu am putut urca fișierul.', false); }
+}
+async function refreshMusic(){
+  const box = document.getElementById('musicList');
+  if(!localSrv()){ box.textContent='Pornește serverul pe PC ca să vezi muzica.'; return; }
+  try{
+    const j = await fetch(localSrv()+'/api/music/list', {signal:TO(10000)}).then(r=>r.json());
+    const files = j.files || [];
+    if(!files.length){ box.textContent='Niciun fișier încă. Urcă un MP3 de pe telefon sau PC.'; return; }
+    box.classList.remove('empty');
+    box.innerHTML = files.map(f =>
+      '<div class="qitem"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(f.name)+'</span>'
+      +'<button class="small" onclick="playMusic(\''+encodeURIComponent(f.name)+'\',true)">▶ Acum</button>'
+      +'<button class="small" onclick="playMusic(\''+encodeURIComponent(f.name)+'\',false)">➕ La rând</button></div>').join('');
+  }catch(e){ box.textContent='Nu pot citi lista (serverul e pornit?).'; }
+}
+async function playMusic(nameEnc, acum){
+  try{
+    const j = await fetch(localSrv()+'/api/music/play?now='+(acum?'1':'0')+'&name='+nameEnc,
+                          {signal:TO(15000)}).then(r=>r.json());
+    if(j.error){ setStatus(j.error, false); return; }
+    setStatus(acum ? 'Pornește în câteva secunde pe boxe.' : 'Pusă la rând, după piesa curentă.', true);
+  }catch(e){ setStatus('Nu am putut porni fișierul.', false); }
+}
+
+// ---- "Redă ce am copiat": link din YouTube/TikTok -> boxe, prin server ----
 async function playCopied(acum){
   if(!localSrv()){ setStatus('Are nevoie de serverul local (pornit pe PC).', false); return; }
   let link = '';
   try{ link = (await navigator.clipboard.readText() || '').trim(); }catch(e){}
-  if(!/youtu/.test(link)){
-    link = (prompt('Lipește linkul din YouTube (Share → Copy link):', link || '') || '').trim();
+  if(!/youtu|tiktok/.test(link)){
+    link = (prompt('Lipește linkul din YouTube sau TikTok (Share → Copy link):', link || '') || '').trim();
   }
   if(!link){ setStatus('N-am primit niciun link.', false); return; }
   setStatus(acum ? 'Pornesc pe boxe...' : 'Pun la rând...');
