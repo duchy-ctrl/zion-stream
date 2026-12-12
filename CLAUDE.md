@@ -12,7 +12,7 @@ GitHub Desktop (commit/push) și butoane în aplicație.
 - Versiune: **v1.24.0**, publicată ca release pe GitHub, exe atașat de CI.
 - Repo: `github.com/duchy-ctrl/zion-stream` (public — niciun secret în cod).
 - Folder local: `Desktop/ZION/01 Aplicatie Zion Suite/zion-stream`, legat la
-  GitHub Desktop. Asistentul face commit local; **push-ul îl dă Duchy manual**.
+  GitHub Desktop. Din 12 dec. 2026 **asistentul face și push, și release** (cu `gh`).
 - Pe PC-ul barului: `C:\ZionStream\ZionStream.exe` + watchdog + auto-update.
 
 ## Arhitectură (zion-server.py, ~1500 linii, Flask, un singur fișier)
@@ -101,7 +101,7 @@ GitHub Desktop (commit/push) și butoane în aplicație.
 
 1. Modifici codul, crești `VERSION` în zion-server.py ȘI `version.txt` (sincron!).
 2. Teste → commit local (el are user.name="Duchy").
-3. **Duchy dă push din GitHub Desktop** (zice „gata" / „am dat push").
+3. Asistentul dă push pe `main`.
 4. Release pe GitHub cu tag `vX.Y.Z` (fără assets manuale — CI atașează exe-ul
    în 2-3 min; „Assets 2 / Loading" imediat după publish e normal).
 5. Duchy apasă „⟳ Verifică update" în aplicație.
