@@ -317,9 +317,9 @@ async function ensureLan(){
   }catch(e){}
   return lanBase || localSrv();
 }
-async function localGet(path){
+async function localGet(path, ms){
   const s = localSrv(); if(!s) throw new Error('fără server local');
-  const r = await fetch(s + path, {signal: TO(20000)});
+  const r = await fetch(s + path, {signal: TO(ms||20000)});
   if(!r.ok) throw new Error('server local: eroare');
   return await r.json();
 }
@@ -329,7 +329,7 @@ async function resolveAudio(id){
   // 0) Serverul local yt-dlp — cel mai stabil. Redăm prin RELEUL HTTP al serverului
   // (streamerele Linkplay vechi nu știu HTTPS, deci le dăm HTTP simplu din LAN).
   try{
-    const j = await localGet('/api/resolve/' + id);
+    const j = await localGet('/api/resolve/' + id, 45000); // yt-dlp are nevoie de ~10-25s pe PC-ul slab
     if(j.url){
       const base = await ensureLan();
       // .mp3 => serverul convertește în MP3 (formatul pe care Arylic îl redă sigur)

@@ -9,7 +9,7 @@ GitHub Desktop (commit/push) și butoane în aplicație.
 
 ## Starea curentă
 
-- Versiune: **v1.23.0** (commit local; release-ul îl publică Duchy după push).
+- Versiune: **v1.24.0**, publicată ca release pe GitHub, exe atașat de CI.
 - Repo: `github.com/duchy-ctrl/zion-stream` (public — niciun secret în cod).
 - Folder local: `Desktop/ZION/01 Aplicatie Zion Suite/zion-stream`, legat la
   GitHub Desktop. Asistentul face commit local; **push-ul îl dă Duchy manual**.
@@ -22,9 +22,10 @@ GitHub Desktop (commit/push) și butoane în aplicație.
   Linkplay primește `setPlayerCmd:play:<URL-encodat>` pe
   `http://IP/httpapi.asp?command=...`. Firmware-ul vechi NU știe HTTPS și nici
   m4a/opus — de aceea releul MP3 pe HTTP simplu din LAN e obligatoriu.
-- **yt-dlp**: obligatoriu `--extractor-args youtube:player_client=android,ios,tv,web_safari`
-  (constanta `YT_CLIENTS`) — fără asta YouTube dă 403. yt-dlp.exe e bundled în
-  exe + o copie persistentă în `C:\ZionStream` care își face singură `-U` zilnic.
+- **yt-dlp**: FĂRĂ listă fixă de clienți (`YT_CLIENTS = ''` → implicitele
+  yt-dlp). Lista veche `android,ios,tv,web_safari` a murit în dec. 2026. yt-dlp.exe
+  e bundled în exe + o copie persistentă în `C:\ZionStream` care își face singură
+  `-U` zilnic; piesele se rezolvă cu ea (`_info_cli`), nu cu modulul Python.
 - **Auto-DJ** (`autodj_loop`): o piesă pe rând (un singur ffmpeg — PC-ul e slab,
   un „radio continuu" a dus la ffmpeg-uri în cascadă). Program: 09:00 „pool"
   (mixuri deep house), 19:30 „chill". Butoanele de playlist forțează un preset
@@ -76,11 +77,12 @@ GitHub Desktop (commit/push) și butoane în aplicație.
 9. „Cast" oficial din YouTube **nu se poate** (cere hardware certificat Google
    Cast) — echivalentul e „Redă ce am copiat". Nu promite altceva.
 
-10. **Nu rezolva piese cu modulul Python `yt_dlp`** din exe — e înghețat la data
-    build-ului și, când YouTube schimbă regulile, dă „The page needs to be
-    reloaded” la orice piesă (dec. 2026, muzica a stat complet). `audio_url`
-    întreabă întâi `yt-dlp.exe` cel persistent (auto-update zilnic), modulul e
-    doar rezervă (v1.23).
+10. **Nu fixa clienții YouTube și nu rezolva piese cu modulul Python `yt_dlp`**
+    din exe (înghețat la build). În dec. 2026 clientul `tv` a început să dea
+    „The page needs to be reloaded” și oprea toată extragerea, chiar și cu
+    yt-dlp la zi (v1.23 a schimbat doar unealta și NU a ajuns; v1.24 a scos
+    lista). Înainte de un release pe tema asta, testează pe YouTube real cu
+    ultimul yt-dlp și cu `--no-js-runtimes` (PC-ul barului nu are deno/node).
 
 ## Mediul de lucru (Cowork/sandbox — valabil și pentru tine dacă rulezi acolo)
 

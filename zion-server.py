@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.23.0'
+VERSION = '1.24.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -193,10 +193,16 @@ logger.addHandler(_sh)
 logging.getLogger('werkzeug').addHandler(_fh)
 
 app = Flask(__name__)
-# clientii YouTube care ocolesc blocajul 403 / PO token (web-ul standard e blocat)
-YT_CLIENTS = 'android,ios,tv,web_safari'
-BASE = {'quiet': True, 'no_warnings': True, 'skip_download': True, 'socket_timeout': 15,
-        'extractor_args': {'youtube': {'player_client': YT_CLIENTS.split(',')}}}
+# Clientii YouTube: GOL = lasam yt-dlp sa-si aleaga singur clientii impliciti.
+# NU mai fixa o lista aici: lista veche (android,ios,tv,web_safari) a mers pana
+# in dec. 2026, cand clientul "tv" a inceput sa dea "The page needs to be
+# reloaded" si oprea TOATA extragerea, chiar si cu yt-dlp la zi. Implicitele
+# sunt intretinute de yt-dlp si vin odata cu auto-update-ul zilnic.
+YT_CLIENTS = ''
+YT_ARGS = ['--extractor-args', 'youtube:player_client=' + YT_CLIENTS] if YT_CLIENTS else []
+BASE = {'quiet': True, 'no_warnings': True, 'skip_download': True, 'socket_timeout': 15}
+if YT_CLIENTS:
+    BASE['extractor_args'] = {'youtube': {'player_client': YT_CLIENTS.split(',')}}
 VID_RE = re.compile(r'^[A-Za-z0-9_-]{11}$')
 PID_RE = re.compile(r'^[A-Za-z0-9_-]{10,50}$')
 IP_RE = re.compile(r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$')
@@ -250,8 +256,7 @@ def stream_mp3(vid, log_tag='audio', start=0, src=None):
     yt = ytdlp_cmd()
     ff = ffmpeg_path()
     yurl = src or f'https://www.youtube.com/watch?v={vid}'
-    ytargs = ['-q', '--no-warnings', '--no-part',
-              '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
+    ytargs = ['-q', '--no-warnings', '--no-part'] + YT_ARGS + [
               '-f', 'bestaudio/best', '-o', '-', yurl]
     # SALTUL (start>0) se face in ffmpeg-ul NOSTRU (-ss inainte de -i pipe:0),
     # NU cu "--downloader ffmpeg": acela descarca fara protectiile yt-dlp si
@@ -509,8 +514,7 @@ def _info_cli(vid, timeout):
     # regulile, modulul vechi da "The page needs to be reloaded" si TOATA
     # redarea se bloca, desi yt-dlp.exe de langa era la zi (bug-ul din dec. 2026).
     cmd = ytdlp_cmd() + ['-q', '--no-warnings', '--skip-download', '--no-playlist',
-                         '--socket-timeout', '15',
-                         '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
+                         '--socket-timeout', '15'] + YT_ARGS + [
                          '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-J',
                          f'https://www.youtube.com/watch?v={vid}']
     r = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=NOWIN)
@@ -523,10 +527,10 @@ def _info_cli(vid, timeout):
     return info
 
 
-def audio_url(vid, cli_timeout=17):
+def audio_url(vid, cli_timeout=30):
     # intoarce (url, durata, headere). Headerele (User-Agent etc.) sunt OBLIGATORII:
     # googlevideo da 403 daca ffmpeg nu le trimite -> altfel iese sunet gol.
-    # cli_timeout: butoanele din browser asteapta max ~20s; Auto-DJ poate mai mult.
+    # cli_timeout: browserul asteapta 45s la /api/resolve; Auto-DJ poate mai mult.
     now = time.time()
     hit = AUDIO_CACHE.get(vid)
     if hit and hit[1] > now:
@@ -755,8 +759,7 @@ def diag(vid):
     out.append(f'ffmpeg: {ff}')
     yurl = f'https://www.youtube.com/watch?v={vid}'
     try:
-        p1 = subprocess.Popen(yt + ['-q', '--no-warnings',
-                                    '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
+        p1 = subprocess.Popen(yt + ['-q', '--no-warnings'] + YT_ARGS + [
                                     '-f', 'bestaudio/best', '-o', '-', yurl],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NOWIN)
         p2 = subprocess.Popen([ff, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
