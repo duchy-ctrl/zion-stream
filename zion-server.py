@@ -19,7 +19,7 @@ from flask import Flask, request, jsonify
 import requests
 import yt_dlp
 
-VERSION = '1.22.0'
+VERSION = '1.23.0'
 REPO = 'duchy-ctrl/zion-stream'
 RAW = f'https://raw.githubusercontent.com/{REPO}/main'
 FROZEN = bool(getattr(sys, 'frozen', False))
@@ -503,15 +503,40 @@ def ytdlp_update_loop():
         time.sleep(24 * 3600)  # verifica zilnic
 
 
-def audio_url(vid):
+def _info_cli(vid, timeout):
+    # Intreaba yt-dlp-ul PERSISTENT (cel care se auto-actualizeaza zilnic), nu
+    # modulul Python inghetat in exe la data build-ului: cand YouTube schimba
+    # regulile, modulul vechi da "The page needs to be reloaded" si TOATA
+    # redarea se bloca, desi yt-dlp.exe de langa era la zi (bug-ul din dec. 2026).
+    cmd = ytdlp_cmd() + ['-q', '--no-warnings', '--skip-download', '--no-playlist',
+                         '--socket-timeout', '15',
+                         '--extractor-args', 'youtube:player_client=' + YT_CLIENTS,
+                         '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-J',
+                         f'https://www.youtube.com/watch?v={vid}']
+    r = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=NOWIN)
+    if r.returncode != 0:
+        err = r.stderr.decode('utf-8', 'replace').strip().splitlines()
+        raise RuntimeError(err[-1] if err else f'yt-dlp cod {r.returncode}')
+    info = json.loads(r.stdout.decode('utf-8', 'replace'))
+    if not info.get('url'):
+        raise RuntimeError('yt-dlp nu a intors link audio')
+    return info
+
+
+def audio_url(vid, cli_timeout=17):
     # intoarce (url, durata, headere). Headerele (User-Agent etc.) sunt OBLIGATORII:
     # googlevideo da 403 daca ffmpeg nu le trimite -> altfel iese sunet gol.
+    # cli_timeout: butoanele din browser asteapta max ~20s; Auto-DJ poate mai mult.
     now = time.time()
     hit = AUDIO_CACHE.get(vid)
     if hit and hit[1] > now:
         return hit[0], hit[2], hit[3]
-    with yt_dlp.YoutubeDL({**BASE, 'format': 'bestaudio[ext=m4a]/bestaudio/best'}) as ydl:
-        info = ydl.extract_info(f'https://www.youtube.com/watch?v={vid}', download=False)
+    try:
+        info = _info_cli(vid, cli_timeout)
+    except Exception as ex:
+        logger.warning(f'yt-dlp (la zi) a esuat pentru {vid}: {ex} - incerc modulul intern')
+        with yt_dlp.YoutubeDL({**BASE, 'format': 'bestaudio[ext=m4a]/bestaudio/best'}) as ydl:
+            info = ydl.extract_info(f'https://www.youtube.com/watch?v={vid}', download=False)
     url = info['url']
     dur = info.get('duration') or 0
     hdrs = info.get('http_headers') or {}
@@ -1123,7 +1148,7 @@ def autodj_play_track(vid, ip, start=0):
         url = f'{LAN_URL}/api/audio/ext/{vid[2:]}.mp3'
     else:
         try:
-            _, dur, _ = audio_url(vid)
+            _, dur, _ = audio_url(vid, cli_timeout=45)
         except Exception as ex:
             logger.warning(f'Auto-DJ: resolve esuat {vid}: {ex}')
             return 0
@@ -1147,7 +1172,7 @@ def _prefetch_audio(vid):
     # pregatim din timp linkul piesei urmatoare, ca trecerea sa fie scurta
     try:
         if not vid.startswith(('f:', 'u:')):
-            audio_url(vid)
+            audio_url(vid, cli_timeout=45)
     except Exception:
         pass
 

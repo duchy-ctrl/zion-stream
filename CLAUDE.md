@@ -9,7 +9,7 @@ GitHub Desktop (commit/push) și butoane în aplicație.
 
 ## Starea curentă
 
-- Versiune: **v1.22.0**, publicată ca release pe GitHub, exe atașat de CI.
+- Versiune: **v1.23.0** (commit local; release-ul îl publică Duchy după push).
 - Repo: `github.com/duchy-ctrl/zion-stream` (public — niciun secret în cod).
 - Folder local: `Desktop/ZION/01 Aplicatie Zion Suite/zion-stream`, legat la
   GitHub Desktop. Asistentul face commit local; **push-ul îl dă Duchy manual**.
@@ -75,6 +75,12 @@ GitHub Desktop (commit/push) și butoane în aplicație.
 8. Streamerul face **două GET-uri** per piesă (probe + play) — e normal, nu e bug.
 9. „Cast" oficial din YouTube **nu se poate** (cere hardware certificat Google
    Cast) — echivalentul e „Redă ce am copiat". Nu promite altceva.
+
+10. **Nu rezolva piese cu modulul Python `yt_dlp`** din exe — e înghețat la data
+    build-ului și, când YouTube schimbă regulile, dă „The page needs to be
+    reloaded” la orice piesă (dec. 2026, muzica a stat complet). `audio_url`
+    întreabă întâi `yt-dlp.exe` cel persistent (auto-update zilnic), modulul e
+    doar rezervă (v1.23).
 
 ## Mediul de lucru (Cowork/sandbox — valabil și pentru tine dacă rulezi acolo)
 
